@@ -184,7 +184,7 @@ def main():
     # Compute class weights
     print("\nComputing class weights...")
     landmark_counts = train_dataset.get_landmark_counts()
-    class_weights = compute_class_weights(landmark_counts, config.model.num_classes)
+    class_weights = compute_class_weights(landmark_counts, config.model.num_classes, target_landmarks)
     print(f"Class weights: {class_weights}")
 
     # Create model

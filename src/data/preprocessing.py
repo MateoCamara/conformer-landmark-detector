@@ -315,34 +315,51 @@ def pad_or_truncate(tensor: torch.Tensor, target_length: int, pad_value: float =
         return torch.cat([tensor, padding], dim=0)
 
 
-def compute_class_weights(landmark_counts: dict, num_classes: int = 9) -> torch.Tensor:
+def compute_class_weights(
+    landmark_counts: dict,
+    num_classes: int = 9,
+    target_landmarks: list = None
+) -> torch.Tensor:
     """
     Compute class weights inversely proportional to frequency.
 
     Args:
         landmark_counts: Dictionary mapping class names to counts
         num_classes: Total number of classes
+        target_landmarks: Optional list of target landmarks for binary classification
 
     Returns:
         Class weights tensor of shape (num_classes,)
     """
     from src.data.textgrid_parser import LANDMARK_TO_IDX
 
-    # Count total landmarks
-    total = sum(landmark_counts.values())
-
     # Compute weights
     weights = torch.ones(num_classes)
 
-    for lm_name, count in landmark_counts.items():
-        if lm_name in LANDMARK_TO_IDX:
-            idx = LANDMARK_TO_IDX[lm_name]
-            if count > 0:
-                # Inverse frequency weighting
-                weights[idx] = total / (num_classes * count)
+    if target_landmarks:
+        # Binary classification: background (0) vs target landmarks (1)
+        target_count = sum(landmark_counts.get(lm, 0) for lm in target_landmarks)
+        total = sum(landmark_counts.values())
 
-    # Background weight (lower since it's most common)
-    weights[0] = 0.1
+        if target_count > 0:
+            # Weight for target class (index 1)
+            weights[1] = total / (2 * target_count)
+
+        # Background weight (lower since it's most common)
+        weights[0] = 0.1
+    else:
+        # Multi-class classification
+        total = sum(landmark_counts.values())
+
+        for lm_name, count in landmark_counts.items():
+            if lm_name in LANDMARK_TO_IDX:
+                idx = LANDMARK_TO_IDX[lm_name]
+                if count > 0 and idx < num_classes:
+                    # Inverse frequency weighting
+                    weights[idx] = total / (num_classes * count)
+
+        # Background weight (lower since it's most common)
+        weights[0] = 0.1
 
     # Normalize so mean weight is 1
     weights = weights / weights.mean()
