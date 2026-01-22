@@ -11,11 +11,6 @@ import numpy as np
 from typing import Tuple, Optional, Union
 from pathlib import Path
 
-# Use soundfile backend to avoid torchcodec dependency
-try:
-    torchaudio.set_audio_backend("soundfile")
-except RuntimeError:
-    pass  # Backend already set or not available
 
 
 class MelSpectrogramExtractor:
@@ -93,7 +88,15 @@ class MelSpectrogramExtractor:
         Returns:
             Tuple of (waveform tensor, sample_rate)
         """
-        waveform, orig_sr = torchaudio.load(str(filepath))
+        import soundfile as sf
+        # Use soundfile directly to avoid torchaudio backend issues
+        data, orig_sr = sf.read(str(filepath), dtype='float32')
+        # Convert to tensor with shape (channels, samples)
+        waveform = torch.from_numpy(data)
+        if waveform.dim() == 1:
+            waveform = waveform.unsqueeze(0)
+        else:
+            waveform = waveform.T  # (samples, channels) -> (channels, samples)
 
         # Convert stereo to mono if needed
         if waveform.shape[0] > 1:
