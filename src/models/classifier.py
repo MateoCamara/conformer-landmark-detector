@@ -372,7 +372,9 @@ def create_model(
     if model_type == "single":
         return LandmarkClassifier(input_dim=feature_dim, **kwargs)
     elif model_type == "per_category":
-        return PerCategoryModels(input_dim=feature_dim, **kwargs)
+        # Filter out kwargs not accepted by PerCategoryModels
+        per_category_kwargs = {k: v for k, v in kwargs.items() if k != 'num_classes'}
+        return PerCategoryModels(input_dim=feature_dim, **per_category_kwargs)
     else:
         raise ValueError(f"Unknown model type: {model_type}")
 
