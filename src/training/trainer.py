@@ -10,10 +10,17 @@ from torch.optim.lr_scheduler import CosineAnnealingWarmRestarts, OneCycleLR
 from torch.cuda.amp import GradScaler, autocast
 import numpy as np
 from pathlib import Path
-from typing import Optional, Dict, Callable, List, Tuple
+from typing import Optional, Dict, Callable, List, Tuple, Any
 from tqdm import tqdm
 import json
 import time
+
+# Optional wandb import
+try:
+    import wandb
+    WANDB_AVAILABLE = True
+except ImportError:
+    WANDB_AVAILABLE = False
 
 from .metrics import compute_frame_metrics, extract_landmarks_from_probs, compute_landmark_metrics, MetricTracker
 from .losses import create_loss
@@ -75,7 +82,10 @@ class Trainer:
         use_amp: bool = True,
         gradient_clip: float = 1.0,
         log_interval: int = 10,
-        eval_interval: int = 1
+        eval_interval: int = 1,
+        use_wandb: bool = False,
+        wandb_project: str = 'landmark-detection',
+        wandb_config: Optional[Dict[str, Any]] = None
     ):
         """
         Initialize trainer.
@@ -147,6 +157,18 @@ class Trainer:
         # Best model tracking
         self.best_val_f1 = 0.0
         self.best_epoch = 0
+
+        # Weights & Biases integration
+        self.use_wandb = use_wandb and WANDB_AVAILABLE
+        if self.use_wandb:
+            wandb.init(
+                project=wandb_project,
+                name=experiment_name,
+                config=wandb_config or {},
+                dir=str(self.output_dir)
+            )
+            wandb.watch(self.model, log='all', log_freq=100)
+            print(f"W&B initialized: {wandb.run.url}")
 
     def train_epoch(self, epoch: int) -> Dict[str, float]:
         """Train for one epoch."""
@@ -356,6 +378,22 @@ class Trainer:
             self.history['val_f1'].append(val_metrics['macro_f1'])
             self.history['learning_rate'].append(current_lr)
 
+            # Log to Weights & Biases
+            if self.use_wandb:
+                wandb_log = {
+                    'epoch': epoch,
+                    'train/loss': train_metrics['loss'],
+                    'train/macro_f1': train_metrics['macro_f1'],
+                    'val/loss': val_metrics['loss'],
+                    'val/macro_f1': val_metrics['macro_f1'],
+                    'learning_rate': current_lr,
+                }
+                # Add per-class metrics
+                for key, value in val_metrics.items():
+                    if key.startswith(('precision_', 'recall_', 'f1_', 'landmark_')):
+                        wandb_log[f'val/{key}'] = value
+                wandb.log(wandb_log)
+
             # Print epoch summary
             print(f"\nEpoch {epoch}/{num_epochs}")
             print(f"  Train Loss: {train_metrics['loss']:.4f}, F1: {train_metrics['macro_f1']:.4f}")
@@ -390,6 +428,24 @@ class Trainer:
         # Save final model and history
         self.save_checkpoint('final_model.pt', epoch, val_metrics)
         self.save_history()
+
+        # Finalize W&B run
+        if self.use_wandb:
+            # Log final summary
+            wandb.summary['best_val_f1'] = self.best_val_f1
+            wandb.summary['best_epoch'] = self.best_epoch
+            wandb.summary['training_time_minutes'] = elapsed_time / 60
+
+            # Save best model as artifact
+            artifact = wandb.Artifact(
+                name=f'model-{wandb.run.id}',
+                type='model',
+                description=f'Best model with F1={self.best_val_f1:.4f}'
+            )
+            artifact.add_file(str(self.output_dir / 'best_model.pt'))
+            wandb.log_artifact(artifact)
+
+            wandb.finish()
 
         return self.history
 

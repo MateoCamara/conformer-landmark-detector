@@ -44,6 +44,8 @@ def main():
     parser.add_argument('--preset', type=str, default=None, help='Experiment preset name')
     parser.add_argument('--device', type=str, default='cuda' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--resume', type=str, default=None, help='Path to checkpoint to resume from')
+    parser.add_argument('--wandb', action='store_true', help='Enable Weights & Biases logging')
+    parser.add_argument('--wandb-project', type=str, default='landmark-detection', help='W&B project name')
     args = parser.parse_args()
 
     # Load configuration
@@ -89,6 +91,18 @@ def main():
         test_ratio=config.data.test_ratio,
         seed=config.seed
     )
+
+    # Apply data filtering if specified
+    data_filter = getattr(config.data, 'data_filter', 'all')
+    if data_filter == 'vcv_only':
+        train_stems = [s for s in train_stems if not s.startswith('ww_')]
+        test_stems = [s for s in test_stems if not s.startswith('ww_')]
+        print(f"Filtering: VCV syllables only")
+    elif data_filter == 'words_only':
+        train_stems = [s for s in train_stems if s.startswith('ww_')]
+        test_stems = [s for s in test_stems if s.startswith('ww_')]
+        print(f"Filtering: Real words only")
+
     print(f"Train samples: {len(train_stems)}")
     print(f"Test samples: {len(test_stems)}")
 
@@ -185,6 +199,24 @@ def main():
     num_params = sum(p.numel() for p in model.parameters())
     print(f"Model parameters: {num_params:,}")
 
+    # Load pretrained checkpoint for finetuning if specified
+    pretrained_path = getattr(config.training, 'pretrained_checkpoint', None)
+    if pretrained_path:
+        print(f"\nLoading pretrained weights from: {pretrained_path}")
+        checkpoint = torch.load(pretrained_path, map_location='cpu', weights_only=False)
+        if 'model_state_dict' in checkpoint:
+            model.load_state_dict(checkpoint['model_state_dict'], strict=False)
+        else:
+            model.load_state_dict(checkpoint, strict=False)
+        print("Pretrained weights loaded successfully")
+
+        # Optionally freeze encoder
+        if getattr(config.training, 'freeze_encoder', False):
+            print("Freezing encoder weights")
+            for name, param in model.named_parameters():
+                if 'encoder' in name:
+                    param.requires_grad = False
+
     # Create optimizer
     optimizer = AdamW(
         model.parameters(),
@@ -221,7 +253,10 @@ def main():
         output_dir=str(project_root / config.output_dir),
         experiment_name=config.experiment_name,
         use_amp=config.training.use_amp,
-        gradient_clip=config.training.gradient_clip
+        gradient_clip=config.training.gradient_clip,
+        use_wandb=args.wandb,
+        wandb_project=args.wandb_project,
+        wandb_config=config.to_dict()
     )
 
     # Resume from checkpoint if specified

@@ -38,3 +38,6 @@ Thumbs.db
 # Misc
 nul
 *.log
+
+# Personal setup notes (not for repo)
+SERVER_SETUP.md

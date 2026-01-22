@@ -17,6 +17,10 @@ class DataConfig:
     test_ratio: float = 0.1
     num_workers: int = 4
     use_soft_labels: bool = True
+    # For per-landmark training: list of landmarks to include (None = all)
+    target_landmarks: Optional[list] = None
+    # Data filtering: 'all', 'vcv_only', 'words_only'
+    data_filter: str = 'all'
 
 
 @dataclass
@@ -71,9 +75,13 @@ class TrainingConfig:
     gradient_clip: float = 1.0
     early_stopping_patience: int = 15
     use_amp: bool = True
-    loss_type: str = "weighted_ce"  # "weighted_ce", "focal", "dice"
+    loss_type: str = "weighted_ce"  # "weighted_ce", "focal", "dice", "ce"
     label_smoothing: float = 0.1
     focal_gamma: float = 2.0
+    # For finetuning: path to pretrained checkpoint
+    pretrained_checkpoint: Optional[str] = None
+    # Freeze encoder during finetuning
+    freeze_encoder: bool = False
 
 
 @dataclass
