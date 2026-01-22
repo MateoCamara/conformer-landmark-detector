@@ -11,6 +11,12 @@ import numpy as np
 from typing import Tuple, Optional, Union
 from pathlib import Path
 
+# Use soundfile backend to avoid torchcodec dependency
+try:
+    torchaudio.set_audio_backend("soundfile")
+except RuntimeError:
+    pass  # Backend already set or not available
+
 
 class MelSpectrogramExtractor:
     """
