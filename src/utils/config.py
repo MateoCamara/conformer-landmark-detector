@@ -103,8 +103,16 @@ class Config:
 
     def save(self, filepath: str):
         """Save configuration to YAML file."""
+        def convert_tuples(obj):
+            """Recursively convert tuples to lists for YAML compatibility."""
+            if isinstance(obj, dict):
+                return {k: convert_tuples(v) for k, v in obj.items()}
+            elif isinstance(obj, (list, tuple)):
+                return [convert_tuples(item) for item in obj]
+            return obj
+
         with open(filepath, 'w') as f:
-            yaml.dump(self.to_dict(), f, default_flow_style=False)
+            yaml.dump(convert_tuples(self.to_dict()), f, default_flow_style=False)
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> 'Config':
