@@ -133,6 +133,11 @@ def main():
         'normalize': config.mel.normalize
     }
 
+    # Get target_landmarks if specified (for per-landmark experiments)
+    target_landmarks = getattr(config.data, 'target_landmarks', None)
+    if target_landmarks:
+        print(f"Target landmarks: {target_landmarks}")
+
     # Create datasets
     print("\nCreating datasets...")
     train_dataset = LandmarkDataset(
@@ -142,7 +147,8 @@ def main():
         max_duration_sec=config.data.max_duration_sec,
         use_soft_labels=config.data.use_soft_labels,
         mel_config=mel_config,
-        augmenter=augmenter
+        augmenter=augmenter,
+        target_landmarks=target_landmarks
     )
 
     test_dataset = LandmarkDataset(
@@ -152,7 +158,8 @@ def main():
         max_duration_sec=config.data.max_duration_sec,
         use_soft_labels=config.data.use_soft_labels,
         mel_config=mel_config,
-        augmenter=None
+        augmenter=None,
+        target_landmarks=target_landmarks
     )
 
     # Create dataloaders

@@ -29,7 +29,8 @@ class LandmarkDataset(Dataset):
         use_soft_labels: bool = True,
         mel_config: Optional[dict] = None,
         augmenter=None,
-        return_metadata: bool = False
+        return_metadata: bool = False,
+        target_landmarks: Optional[List[str]] = None
     ):
         """
         Initialize the dataset.
@@ -43,6 +44,7 @@ class LandmarkDataset(Dataset):
             mel_config: Configuration for mel-spectrogram extractor
             augmenter: Optional AudioAugmenter instance
             return_metadata: Whether to return metadata dict
+            target_landmarks: Optional list of landmarks to include (for binary classification)
         """
         self.wav_dir = Path(wav_dir)
         self.textgrid_dir = Path(textgrid_dir)
@@ -50,6 +52,7 @@ class LandmarkDataset(Dataset):
         self.use_soft_labels = use_soft_labels
         self.augmenter = augmenter
         self.return_metadata = return_metadata
+        self.target_landmarks = target_landmarks
 
         # Initialize mel extractor
         mel_config = mel_config or {}
@@ -58,8 +61,15 @@ class LandmarkDataset(Dataset):
         # Compute max frames based on duration
         self.max_frames = self.mel_extractor.get_num_frames(max_duration_sec)
 
-        # Number of classes (background + 8 landmarks)
-        self.num_classes = 9
+        # Number of classes
+        if target_landmarks:
+            self.num_classes = 2  # Binary: background + target
+            self.landmark_to_idx = {'background': 0}
+            for lm in target_landmarks:
+                self.landmark_to_idx[lm] = 1  # All targets map to class 1
+        else:
+            self.num_classes = 9  # background + 8 landmarks
+            self.landmark_to_idx = LANDMARK_TO_IDX
 
         # Get file list
         if file_list is not None:
@@ -70,17 +80,28 @@ class LandmarkDataset(Dataset):
             tg_stems = {f.stem for f in self.textgrid_dir.glob("*.TextGrid")}
             self.file_stems = sorted(wav_stems & tg_stems)
 
-        # Sigma values for soft labels (in ms)
-        self.sigma_ms = {
-            1: 20,  # V
-            2: 15,  # G
-            3: 10,  # Sc
-            4: 10,  # Sr
-            5: 12,  # Fc
-            6: 12,  # Fr
-            7: 10,  # Nc
-            8: 10   # Nr
+        # Sigma values for soft labels (in ms) - keyed by landmark name
+        self._sigma_by_landmark = {
+            'V': 20, 'G': 15, 'Sc': 10, 'Sr': 10,
+            'Fc': 12, 'Fr': 12, 'Nc': 10, 'Nr': 10
         }
+
+        # Build sigma_ms keyed by class index for create_soft_labels
+        if target_landmarks:
+            # For binary classification, use average sigma of target landmarks
+            avg_sigma = np.mean([self._sigma_by_landmark[lm] for lm in target_landmarks])
+            self.sigma_ms = {1: avg_sigma}
+        else:
+            self.sigma_ms = {
+                1: 20,  # V
+                2: 15,  # G
+                3: 10,  # Sc
+                4: 10,  # Sr
+                5: 12,  # Fc
+                6: 12,  # Fr
+                7: 10,  # Nc
+                8: 10   # Nr
+            }
 
     def __len__(self) -> int:
         return len(self.file_stems)
@@ -119,8 +140,11 @@ class LandmarkDataset(Dataset):
         # Convert landmarks to (time, class_idx) format
         landmarks = []
         for lm in landmarks_raw:
+            # Filter by target_landmarks if specified
+            if self.target_landmarks and lm.label not in self.target_landmarks:
+                continue
             time = lm.time * aug_time_scale  # Scale time if augmented
-            class_idx = LANDMARK_TO_IDX.get(lm.label, 0)
+            class_idx = self.landmark_to_idx.get(lm.label, 0)
             if class_idx > 0:
                 landmarks.append((time, class_idx))
 
