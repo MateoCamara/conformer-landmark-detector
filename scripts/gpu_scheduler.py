@@ -110,15 +110,16 @@ class ExperimentRunner:
     def start(self):
         """Start the experiment."""
         # Build command
+        # Note: We use cuda:0 because CUDA_VISIBLE_DEVICES makes only one GPU visible
         cmd = [
             'python', 'scripts/train.py',
             '--config', self.config_path,
-            '--device', f'cuda:{self.gpu_id}'
+            '--device', 'cuda:0'
         ]
         if self.use_wandb:
             cmd.extend(['--wandb', '--wandb-project', self.wandb_project])
 
-        # Set environment variable for CUDA
+        # Set environment variable for CUDA - this makes only the target GPU visible as cuda:0
         env = os.environ.copy()
         env['CUDA_VISIBLE_DEVICES'] = str(self.gpu_id)
 

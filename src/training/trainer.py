@@ -191,7 +191,14 @@ class Trainer:
 
             if self.use_amp:
                 with autocast():
-                    logits = self.model(features, masks)
+                    output = self.model(features, masks)
+                    # Handle per-category model outputs (dict)
+                    if isinstance(output, dict):
+                        logits, _ = self.model.merge_predictions(
+                            {k: torch.softmax(v, dim=-1) for k, v in output.items()}
+                        )
+                    else:
+                        logits = output
                     loss = self.loss_fn(logits, labels, masks)
 
                 # Backward pass with scaling
@@ -208,7 +215,14 @@ class Trainer:
                 self.scaler.step(self.optimizer)
                 self.scaler.update()
             else:
-                logits = self.model(features, masks)
+                output = self.model(features, masks)
+                # Handle per-category model outputs (dict)
+                if isinstance(output, dict):
+                    logits, _ = self.model.merge_predictions(
+                        {k: torch.softmax(v, dim=-1) for k, v in output.items()}
+                    )
+                else:
+                    logits = output
                 loss = self.loss_fn(logits, labels, masks)
 
                 loss.backward()
@@ -265,10 +279,24 @@ class Trainer:
             # Forward pass
             if self.use_amp:
                 with autocast():
-                    logits = self.model(features, masks)
+                    output = self.model(features, masks)
+                    # Handle per-category model outputs (dict)
+                    if isinstance(output, dict):
+                        logits, _ = self.model.merge_predictions(
+                            {k: torch.softmax(v, dim=-1) for k, v in output.items()}
+                        )
+                    else:
+                        logits = output
                     loss = self.loss_fn(logits, labels, masks)
             else:
-                logits = self.model(features, masks)
+                output = self.model(features, masks)
+                # Handle per-category model outputs (dict)
+                if isinstance(output, dict):
+                    logits, _ = self.model.merge_predictions(
+                        {k: torch.softmax(v, dim=-1) for k, v in output.items()}
+                    )
+                else:
+                    logits = output
                 loss = self.loss_fn(logits, labels, masks)
 
             total_loss += loss.item()
@@ -279,7 +307,7 @@ class Trainer:
             self.val_metrics.update(batch_metrics, features.shape[0])
 
             # Landmark-level metrics (using peak detection)
-            probs = torch.softmax(logits, dim=-1)
+            probs = torch.softmax(logits, dim=-1) if not isinstance(output, dict) else logits
             pred_lms = extract_landmarks_from_probs(probs)
             all_pred_landmarks.extend(pred_lms)
 
@@ -343,7 +371,7 @@ class Trainer:
             Training history
         """
         early_stopping = EarlyStopping(patience=early_stopping_patience, mode='max') \
-                        if early_stopping_patience > 0 else None
+                        if early_stopping_patience and early_stopping_patience > 0 else None
 
         print(f"\nStarting training on {self.device}")
         print(f"Model parameters: {sum(p.numel() for p in self.model.parameters()):,}")
