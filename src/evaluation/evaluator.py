@@ -30,7 +30,8 @@ class LandmarkEvaluator:
         device: str = 'cuda' if torch.cuda.is_available() else 'cpu',
         frame_shift_ms: float = 10.0,
         detection_threshold: float = 0.5,
-        tolerance_ms: Optional[Dict[str, float]] = None
+        tolerance_ms: Optional[Dict[str, float]] = None,
+        num_classes: int = 9
     ):
         """
         Initialize evaluator.
@@ -42,6 +43,7 @@ class LandmarkEvaluator:
             frame_shift_ms: Frame shift for landmark extraction
             detection_threshold: Threshold for peak detection
             tolerance_ms: Per-class tolerance windows for evaluation
+            num_classes: Number of classes (including background)
         """
         self.model = model.to(device)
         self.data_loader = data_loader
@@ -49,6 +51,7 @@ class LandmarkEvaluator:
         self.frame_shift_ms = frame_shift_ms
         self.detection_threshold = detection_threshold
         self.tolerance_ms = tolerance_ms or TOLERANCE_MS
+        self.num_classes = num_classes
 
         # Post-processor
         self.post_processor = LandmarkPostProcessor(
@@ -107,14 +110,15 @@ class LandmarkEvaluator:
             all_predictions,
             all_targets,
             all_masks,
-            num_classes=9
+            num_classes=self.num_classes
         )
 
         # Compute landmark-level metrics
         landmark_metrics = compute_landmark_metrics(
             all_pred_landmarks,
             all_target_landmarks,
-            self.tolerance_ms
+            self.tolerance_ms,
+            num_classes=self.num_classes
         )
 
         # Combine metrics

@@ -220,7 +220,8 @@ def main():
         gradient_clip=config.training.gradient_clip,
         use_wandb=args.wandb,
         wandb_project=args.wandb_project,
-        wandb_config=config.to_dict()
+        wandb_config=config.to_dict(),
+        num_classes=config.num_classes
     )
 
     # Resume from checkpoint if specified

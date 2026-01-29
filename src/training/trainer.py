@@ -85,7 +85,8 @@ class Trainer:
         eval_interval: int = 1,
         use_wandb: bool = False,
         wandb_project: str = 'landmark-detection',
-        wandb_config: Optional[Dict[str, Any]] = None
+        wandb_config: Optional[Dict[str, Any]] = None,
+        num_classes: int = 9
     ):
         """
         Initialize trainer.
@@ -113,6 +114,7 @@ class Trainer:
         self.gradient_clip = gradient_clip
         self.log_interval = log_interval
         self.eval_interval = eval_interval
+        self.num_classes = num_classes
 
         # Output directory
         self.output_dir = Path(output_dir) / experiment_name
@@ -240,7 +242,7 @@ class Trainer:
 
             with torch.no_grad():
                 predictions = logits.argmax(dim=-1)
-                batch_metrics = compute_frame_metrics(predictions, labels, masks)
+                batch_metrics = compute_frame_metrics(predictions, labels, masks, num_classes=self.num_classes)
                 self.train_metrics.update(batch_metrics, features.shape[0])
 
             # Update progress bar
@@ -303,7 +305,7 @@ class Trainer:
 
             # Frame-level metrics
             predictions = logits.argmax(dim=-1)
-            batch_metrics = compute_frame_metrics(predictions, labels, masks)
+            batch_metrics = compute_frame_metrics(predictions, labels, masks, num_classes=self.num_classes)
             self.val_metrics.update(batch_metrics, features.shape[0])
 
             # Landmark-level metrics (using peak detection)
@@ -346,7 +348,7 @@ class Trainer:
 
         # Compute landmark-level metrics
         if all_pred_landmarks and all_target_landmarks:
-            landmark_metrics = compute_landmark_metrics(all_pred_landmarks, all_target_landmarks)
+            landmark_metrics = compute_landmark_metrics(all_pred_landmarks, all_target_landmarks, num_classes=self.num_classes)
             epoch_metrics.update(landmark_metrics)
 
         return epoch_metrics

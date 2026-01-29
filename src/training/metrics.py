@@ -156,7 +156,8 @@ def extract_landmarks_from_probs(
 def compute_landmark_metrics(
     predicted_landmarks: List[List[Tuple[float, int, float]]],
     target_landmarks: List[List[Tuple[float, int]]],
-    tolerance_ms: Optional[Dict[str, float]] = None
+    tolerance_ms: Optional[Dict[str, float]] = None,
+    num_classes: int = 9
 ) -> Dict[str, float]:
     """
     Compute landmark-level detection metrics with tolerance windows.
@@ -221,7 +222,7 @@ def compute_landmark_metrics(
     per_class_recall = []
     per_class_f1 = []
 
-    for cls in range(1, len(LANDMARK_NAMES)):  # Skip background
+    for cls in range(1, num_classes):  # Skip background
         cls_name = LANDMARK_NAMES[cls]
 
         precision = tp[cls] / (tp[cls] + fp[cls] + 1e-9)
