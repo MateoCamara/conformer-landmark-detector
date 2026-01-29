@@ -221,7 +221,7 @@ def main():
         use_wandb=args.wandb,
         wandb_project=args.wandb_project,
         wandb_config=config.to_dict(),
-        num_classes=config.num_classes
+        num_classes=config.model.num_classes
     )
 
     # Resume from checkpoint if specified
