@@ -140,6 +140,7 @@ def main():
 
     # Create datasets
     print("\nCreating datasets...")
+    print(f"Feature type: {config.model.feature_type}")
     train_dataset = LandmarkDataset(
         wav_dir=wav_dir,
         textgrid_dir=textgrid_dir,
@@ -148,7 +149,8 @@ def main():
         use_soft_labels=config.data.use_soft_labels,
         mel_config=mel_config,
         augmenter=augmenter,
-        target_landmarks=target_landmarks
+        target_landmarks=target_landmarks,
+        feature_type=config.model.feature_type
     )
 
     test_dataset = LandmarkDataset(
@@ -159,26 +161,32 @@ def main():
         use_soft_labels=config.data.use_soft_labels,
         mel_config=mel_config,
         augmenter=None,
-        target_landmarks=target_landmarks
+        target_landmarks=target_landmarks,
+        feature_type=config.model.feature_type
     )
 
     # Create dataloaders
+    # For non-mel features, use num_workers=0 to avoid loading pretrained models in each worker
+    num_workers = config.data.num_workers if config.model.feature_type == "mel" else 0
+    if num_workers != config.data.num_workers:
+        print(f"Using num_workers=0 for {config.model.feature_type} features (avoids loading model in each worker)")
+
     train_loader = torch.utils.data.DataLoader(
         train_dataset,
         batch_size=config.training.batch_size,
         shuffle=True,
-        num_workers=config.data.num_workers,
+        num_workers=num_workers,
         collate_fn=collate_fn,
-        pin_memory=True
+        pin_memory=True if config.model.feature_type == "mel" else False
     )
 
     test_loader = torch.utils.data.DataLoader(
         test_dataset,
         batch_size=config.training.batch_size,
         shuffle=False,
-        num_workers=config.data.num_workers,
+        num_workers=num_workers,
         collate_fn=collate_fn,
-        pin_memory=True
+        pin_memory=True if config.model.feature_type == "mel" else False
     )
 
     # Compute class weights

@@ -303,6 +303,11 @@ class HybridFeatureExtractor(nn.Module):
     def output_dim(self) -> int:
         return self._output_dim
 
+    @property
+    def frame_shift_ms(self) -> float:
+        # Hybrid uses mel's frame shift since pretrained features are interpolated to match mel
+        return self.mel_extractor.frame_shift_ms
+
     def forward(self, waveform: torch.Tensor) -> torch.Tensor:
         """
         Extract hybrid features.

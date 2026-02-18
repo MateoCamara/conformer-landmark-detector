@@ -1,0 +1,26 @@
+\begin{table}[t]
+\caption{Ablation study grouped by factor, relative to mel baseline (F1@20ms = 0.736).}
+\label{tab:ablation}
+\centering
+\small
+\begin{tabular}{llcc}
+\toprule
+\textbf{Category} & \textbf{Variant} & \textbf{F1@20ms} & \textbf{$\Delta$} \\
+\midrule
+Loss & Focal loss & 0.688 & -0.048 \\
+ & No class weights & 0.709 & -0.027 \\
+\midrule
+Capacity & Small model & 0.720 & -0.016 \\
+ & Large model & 0.722 & -0.014 \\
+\midrule
+Architecture & Per-category & 0.640 & -0.096 \\
+\midrule
+Data & VCV only & 0.635 & -0.101 \\
+ & Words only & 0.768 & +0.032 \\
+\midrule
+Augmentation & No augmentation & 0.738 & +0.002 \\
+\midrule
+Transfer & Synth. pretrain & 0.736 & +0.000 \\
+\bottomrule
+\end{tabular}
+\end{table}

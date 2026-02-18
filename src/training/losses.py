@@ -340,6 +340,12 @@ def create_loss(
             class_weights=class_weights,
             label_smoothing=label_smoothing
         )
+    elif loss_type == 'ce':
+        # Plain cross-entropy without class weights
+        return WeightedCrossEntropyLoss(
+            class_weights=None,
+            label_smoothing=label_smoothing
+        )
     elif loss_type == 'focal':
         return FocalLoss(
             alpha=class_weights,

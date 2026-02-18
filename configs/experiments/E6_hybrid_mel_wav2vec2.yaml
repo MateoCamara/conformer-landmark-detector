@@ -1,0 +1,63 @@
+augmentation:
+  aug_prob: 0.8
+  enabled: true
+  gain_range:
+  - -6
+  - 6
+  noise_snr_range:
+  - 20
+  - 40
+  pitch_shift_range:
+  - -2
+  - 2
+  spec_augment: true
+  time_stretch_range:
+  - 0.9
+  - 1.1
+data:
+  data_filter: all
+  max_duration_sec: 2.0
+  num_workers: 4
+  target_landmarks: null
+  test_ratio: 0.1
+  textgrid_dir: dataset/textGrid
+  use_soft_labels: true
+  wav_dir: dataset/wav
+experiment_name: E6_hybrid
+mel:
+  f_max: 8000.0
+  f_min: 0.0
+  hop_length: 160
+  n_fft: 400
+  n_mels: 80
+  normalize: true
+  sample_rate: 16000
+model:
+  attention_dropout: 0.1
+  classifier_dropout: 0.3
+  conv_kernel_size: 31
+  d_ff: 1024
+  d_model: 256
+  dropout: 0.1
+  feature_type: hybrid
+  input_dim: 848
+  model_type: single
+  num_classes: 9
+  num_heads: 4
+  num_layers: 12
+output_dir: outputs
+seed: 42
+training:
+  batch_size: 32
+  early_stopping_patience: 15
+  epochs: 100
+  focal_gamma: 2.0
+  freeze_encoder: false
+  gradient_clip: 1.0
+  label_smoothing: 0.1
+  learning_rate: 0.0001
+  loss_type: weighted_ce
+  pretrained_checkpoint: null
+  use_amp: true
+  warmup_epochs: 5
+  weight_decay: 0.01

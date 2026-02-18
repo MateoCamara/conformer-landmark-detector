@@ -11,6 +11,7 @@ import json
 
 from .textgrid_parser import extract_landmarks, parse_filename, LANDMARK_TO_IDX, VALID_LANDMARKS
 from .preprocessing import MelSpectrogramExtractor, create_soft_labels, pad_or_truncate
+from ..models.feature_extractors import create_feature_extractor
 
 
 class LandmarkDataset(Dataset):
@@ -30,7 +31,8 @@ class LandmarkDataset(Dataset):
         mel_config: Optional[dict] = None,
         augmenter=None,
         return_metadata: bool = False,
-        target_landmarks: Optional[List[str]] = None
+        target_landmarks: Optional[List[str]] = None,
+        feature_type: str = "mel"
     ):
         """
         Initialize the dataset.
@@ -45,6 +47,7 @@ class LandmarkDataset(Dataset):
             augmenter: Optional AudioAugmenter instance
             return_metadata: Whether to return metadata dict
             target_landmarks: Optional list of landmarks to include (for binary classification)
+            feature_type: Type of features to extract ("mel", "wav2vec2", "hubert", "hybrid")
         """
         self.wav_dir = Path(wav_dir)
         self.textgrid_dir = Path(textgrid_dir)
@@ -53,13 +56,33 @@ class LandmarkDataset(Dataset):
         self.augmenter = augmenter
         self.return_metadata = return_metadata
         self.target_landmarks = target_landmarks
+        self.feature_type = feature_type
 
-        # Initialize mel extractor
+        # Initialize mel extractor (used for audio loading and mel features)
         mel_config = mel_config or {}
         self.mel_extractor = MelSpectrogramExtractor(**mel_config)
 
-        # Compute max frames based on duration
-        self.max_frames = self.mel_extractor.get_num_frames(max_duration_sec)
+        # Initialize feature extractor based on feature_type
+        if feature_type == "mel":
+            self.feature_extractor = None  # Use mel_extractor.extract() directly
+            self.frame_shift_ms = self.mel_extractor.frame_shift * 1000  # Convert to ms
+        else:
+            # Create nn.Module feature extractor for wav2vec2/hubert/hybrid
+            if feature_type == "hybrid":
+                self.feature_extractor = create_feature_extractor(
+                    feature_type,
+                    pretrained_model="wav2vec2",
+                    mel_config=mel_config
+                )
+            else:
+                self.feature_extractor = create_feature_extractor(feature_type)
+            self.frame_shift_ms = self.feature_extractor.frame_shift_ms
+            # Put feature extractor in eval mode
+            self.feature_extractor.eval()
+
+        # Compute max frames based on duration and frame shift
+        # frame_shift_ms is in milliseconds, max_duration_sec is in seconds
+        self.max_frames = int(max_duration_sec * 1000 / self.frame_shift_ms)
 
         # Number of classes
         if target_landmarks:
@@ -111,8 +134,8 @@ class LandmarkDataset(Dataset):
         Get a single sample.
 
         Returns:
-            Tuple of (mel_spectrogram, labels, metadata)
-            - mel_spectrogram: (max_frames, n_mels)
+            Tuple of (features, labels, metadata)
+            - features: (max_frames, feature_dim) - mel, wav2vec2, hubert, or hybrid features
             - labels: (max_frames, num_classes) for soft labels or (max_frames,) for hard
             - metadata: dict with file info (if return_metadata=True)
         """
@@ -126,13 +149,30 @@ class LandmarkDataset(Dataset):
         waveform, sr = self.mel_extractor.load_audio(wav_path)
 
         # Apply augmentation (if available and in training mode)
+        # Note: augmentation is only applied for mel features currently
         aug_time_scale = 1.0
-        if self.augmenter is not None:
+        if self.augmenter is not None and self.feature_type == "mel":
             waveform, aug_time_scale = self.augmenter(waveform)
 
-        # Extract mel spectrogram
-        mel = self.mel_extractor.extract(waveform)
-        num_frames = mel.shape[0]
+        # Extract features based on feature_type
+        if self.feature_type == "mel":
+            # Use mel spectrogram extractor
+            features = self.mel_extractor.extract(waveform)
+            num_frames = features.shape[0]
+            frame_shift_sec = self.mel_extractor.frame_shift
+        else:
+            # Use nn.Module feature extractor (wav2vec2, hubert, or hybrid)
+            # waveform is already a tensor from load_audio, just need to ensure correct shape
+            # load_audio returns (channels, samples), feature extractor expects (batch, samples)
+            if waveform.dim() == 2:
+                waveform_tensor = waveform.squeeze(0).unsqueeze(0)  # (1, channels, samples) -> (1, samples)
+            else:
+                waveform_tensor = waveform.unsqueeze(0)  # (samples,) -> (1, samples)
+            with torch.no_grad():
+                features = self.feature_extractor(waveform_tensor)
+            features = features.squeeze(0)  # Remove batch dimension
+            num_frames = features.shape[0]
+            frame_shift_sec = self.frame_shift_ms / 1000.0  # Convert ms to sec
 
         # Extract landmarks
         landmarks_raw = extract_landmarks(str(tg_path), valid_only=True)
@@ -153,19 +193,19 @@ class LandmarkDataset(Dataset):
             labels = create_soft_labels(
                 landmarks,
                 num_frames=num_frames,
-                frame_shift_sec=self.mel_extractor.frame_shift,
+                frame_shift_sec=frame_shift_sec,
                 num_classes=self.num_classes,
                 sigma_ms=self.sigma_ms
             )
         else:
             labels = torch.zeros(num_frames, dtype=torch.long)
             for time, class_idx in landmarks:
-                frame_idx = self.mel_extractor.time_to_frame(time)
+                frame_idx = int(time / frame_shift_sec)
                 if 0 <= frame_idx < num_frames:
                     labels[frame_idx] = class_idx
 
         # Pad or truncate to max_frames
-        mel = pad_or_truncate(mel, self.max_frames, pad_value=0.0)
+        features = pad_or_truncate(features, self.max_frames, pad_value=0.0)
 
         if self.use_soft_labels:
             # For soft labels, pad with background
@@ -192,9 +232,9 @@ class LandmarkDataset(Dataset):
                 'attention_mask': attention_mask,
                 **parse_filename(file_stem)
             }
-            return mel, labels, metadata
+            return features, labels, metadata
         else:
-            return mel, labels, attention_mask
+            return features, labels, attention_mask
 
     def get_landmark_counts(self) -> Dict[str, int]:
         """Count landmarks across the dataset."""
