@@ -480,12 +480,11 @@ def main():
     parser.add_argument('--experiments', nargs='+',
                         default=['E1_single_multiclass', 'E5_hubert'],
                         help='Experiments to evaluate')
-    parser.add_argument('--gt-path', type=str,
-                        default=r'C:\Users\nuevo-gaps\mateo\lexi\datasets\Landmark_Dataset\Data\test_landmark.txt',
-                        help='Path to AutoLandmark ground truth')
-    parser.add_argument('--timit-root', type=str,
-                        default=r'C:\Users\nuevo-gaps\mateo\lexi\datasets\TIMIT',
-                        help='Path to TIMIT root directory')
+    parser.add_argument('--gt-path', type=str, required=True,
+                        help='Path to the AutoLandmark ground-truth file '
+                             '(e.g. Landmark_Dataset/Data/test_landmark.txt)')
+    parser.add_argument('--timit-root', type=str, required=True,
+                        help='Path to the TIMIT root directory')
     parser.add_argument('--device', type=str,
                         default='cuda' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--max-files', type=int, default=None,

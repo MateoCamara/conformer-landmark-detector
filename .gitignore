@@ -1,8 +1,12 @@
 # Dataset (too large for git)
 dataset/
+*.7z
 
 # Model outputs and checkpoints
 outputs/
+
+# Paper sources / build artifacts (kept out of the public code repo)
+paper/
 
 # Python
 __pycache__/
@@ -21,9 +25,10 @@ venv/
 env/
 .env
 
-# IDE
+# IDE / agent config
 .idea/
 .vscode/
+.claude/
 *.swp
 *.swo
 

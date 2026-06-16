@@ -199,9 +199,21 @@ python scripts/evaluate_model.py --checkpoint outputs/landmark_detector/best_mod
 
 ### Inference
 
+Detect landmarks in a single audio file and write them to JSON:
+
 ```bash
-python scripts/predict.py --audio path/to/audio.wav --output predictions.json
+python scripts/predict.py \
+    --audio path/to/audio.wav \
+    --checkpoint outputs/landmark_detector/best_model.pt \
+    --output predictions.json
 ```
+
+The output JSON contains a `landmarks` list of `{type, time_ms, confidence}`
+entries, using the per-class detection thresholds tuned at 20 ms tolerance.
+
+> **Note:** `--preset` names (e.g. `e1_mel_single`, defined in `src/utils/config.py`)
+> are distinct from the experiment names used by `scripts/run_experiments.py`
+> (e.g. `E1_single_multiclass`). Use the preset names with `scripts/train.py --preset`.
 
 ## Project Structure
 
@@ -228,28 +240,34 @@ landmark-detector/
 
 ## Requirements
 
+Python 3.9+ and PyTorch. Install everything with:
+
+```bash
+pip install -r requirements.txt
 ```
-torch>=2.0
-torchaudio>=2.0
-numpy
-scipy
-librosa
-matplotlib
-seaborn
-pyyaml
-tqdm
-scikit-learn
-```
+
+Key dependencies: `torch`, `torchaudio`, `transformers`, `datasets`, `librosa`,
+`numpy`, `scipy`, `scikit-learn`, `matplotlib`, `seaborn`, `pyyaml`, `tqdm`.
+`wandb` is optional (enable logging with `--wandb`).
 
 ## References
 
 - Stevens, K. N. (2002). Toward a model for lexical access based on acoustic landmarks and distinctive features. *Journal of the Acoustical Society of America*, 111(4), 1872-1891.
 - Gulati, A., et al. (2020). Conformer: Convolution-augmented Transformer for Speech Recognition. *Interspeech 2020*.
 
+## Citation
+
+If you use this code, please cite the accompanying paper:
+
+```bibtex
+@inproceedings{camara2026conformer-landmarks,
+  title={Conformer-based Acoustic Landmark Detection},
+  author={C\'amara, Mateo},
+  booktitle={Interspeech},
+  year={2026}
+}
+```
+
 ## License
 
-This project is for research purposes.
-
-## Authors
-
-Developed as part of acoustic phonetics research.
+Released under the [MIT License](LICENSE).
