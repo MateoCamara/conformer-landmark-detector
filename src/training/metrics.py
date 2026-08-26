@@ -25,29 +25,22 @@ TOLERANCE_MS = {
 }
 
 
-def compute_frame_metrics(
+def compute_frame_counts(
     predictions: torch.Tensor,
     targets: torch.Tensor,
     mask: Optional[torch.Tensor] = None,
     num_classes: int = 9
-) -> Dict[str, float]:
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
     """
-    Compute frame-level classification metrics.
-
-    Args:
-        predictions: Predicted class indices (batch, seq_len)
-        targets: Target class indices (batch, seq_len) or soft labels (batch, seq_len, num_classes)
-        mask: Optional mask for valid frames
-        num_classes: Number of classes
+    Compute per-class tp/fp/fn frame counts for a batch.
 
     Returns:
-        Dictionary of metrics
+        (tp, fp, fn) arrays of shape (num_classes,), plus (correct, total) frames
     """
     # Handle soft labels
     if targets.dim() == 3:
         targets = targets.argmax(dim=-1)
 
-    # Flatten
     predictions = predictions.view(-1)
     targets = targets.view(-1)
 
@@ -56,32 +49,49 @@ def compute_frame_metrics(
         predictions = predictions[mask]
         targets = targets[mask]
 
-    # Convert to numpy
     predictions = predictions.cpu().numpy()
     targets = targets.cpu().numpy()
 
-    metrics = {}
+    tp = np.zeros(num_classes, dtype=np.int64)
+    fp = np.zeros(num_classes, dtype=np.int64)
+    fn = np.zeros(num_classes, dtype=np.int64)
 
-    # Overall accuracy
-    metrics['accuracy'] = (predictions == targets).mean()
+    for cls in range(num_classes):
+        tp[cls] = ((predictions == cls) & (targets == cls)).sum()
+        fp[cls] = ((predictions == cls) & (targets != cls)).sum()
+        fn[cls] = ((predictions != cls) & (targets == cls)).sum()
 
-    # Per-class metrics
+    correct = int((predictions == targets).sum())
+    total = int(len(targets))
+
+    return tp, fp, fn, correct, total
+
+
+def _metrics_from_counts(
+    tp: np.ndarray,
+    fp: np.ndarray,
+    fn: np.ndarray,
+    correct: int,
+    total: int,
+    class_names: Optional[List[str]] = None
+) -> Dict[str, float]:
+    """Turn accumulated per-class counts into the standard metrics dict."""
+    if class_names is None:
+        class_names = LANDMARK_NAMES
+
+    num_classes = len(tp)
+    metrics = {'accuracy': correct / total if total > 0 else 0.0}
+
     per_class_precision = []
     per_class_recall = []
     per_class_f1 = []
 
     for cls in range(num_classes):
-        # True positives, false positives, false negatives
-        tp = ((predictions == cls) & (targets == cls)).sum()
-        fp = ((predictions == cls) & (targets != cls)).sum()
-        fn = ((predictions != cls) & (targets == cls)).sum()
-
-        # Precision, recall, F1
-        precision = tp / (tp + fp + 1e-9)
-        recall = tp / (tp + fn + 1e-9)
+        precision = tp[cls] / (tp[cls] + fp[cls] + 1e-9)
+        recall = tp[cls] / (tp[cls] + fn[cls] + 1e-9)
         f1 = 2 * precision * recall / (precision + recall + 1e-9)
 
-        class_name = LANDMARK_NAMES[cls] if cls < len(LANDMARK_NAMES) else str(cls)
+        class_name = class_names[cls] if cls < len(class_names) else str(cls)
         metrics[f'precision_{class_name}'] = precision
         metrics[f'recall_{class_name}'] = recall
         metrics[f'f1_{class_name}'] = f1
@@ -91,12 +101,35 @@ def compute_frame_metrics(
             per_class_recall.append(recall)
             per_class_f1.append(f1)
 
-    # Macro averages (excluding background)
     metrics['macro_precision'] = np.mean(per_class_precision)
     metrics['macro_recall'] = np.mean(per_class_recall)
     metrics['macro_f1'] = np.mean(per_class_f1)
 
     return metrics
+
+
+def compute_frame_metrics(
+    predictions: torch.Tensor,
+    targets: torch.Tensor,
+    mask: Optional[torch.Tensor] = None,
+    num_classes: int = 9,
+    class_names: Optional[List[str]] = None
+) -> Dict[str, float]:
+    """
+    Compute frame-level classification metrics.
+
+    Args:
+        predictions: Predicted class indices (batch, seq_len)
+        targets: Target class indices (batch, seq_len) or soft labels (batch, seq_len, num_classes)
+        mask: Optional mask for valid frames
+        num_classes: Number of classes
+        class_names: Optional class names (index-aligned); defaults to LANDMARK_NAMES
+
+    Returns:
+        Dictionary of metrics
+    """
+    tp, fp, fn, correct, total = compute_frame_counts(predictions, targets, mask, num_classes)
+    return _metrics_from_counts(tp, fp, fn, correct, total, class_names)
 
 
 def extract_landmarks_from_probs(
@@ -157,7 +190,8 @@ def compute_landmark_metrics(
     predicted_landmarks: List[List[Tuple[float, int, float]]],
     target_landmarks: List[List[Tuple[float, int]]],
     tolerance_ms: Optional[Dict[str, float]] = None,
-    num_classes: int = 9
+    num_classes: int = 9,
+    class_names: Optional[List[str]] = None
 ) -> Dict[str, float]:
     """
     Compute landmark-level detection metrics with tolerance windows.
@@ -166,16 +200,19 @@ def compute_landmark_metrics(
         predicted_landmarks: List of (time, class_idx, confidence) tuples per sample
         target_landmarks: List of (time, class_idx) tuples per sample
         tolerance_ms: Per-class tolerance windows in milliseconds
+        class_names: Optional class names (index-aligned); defaults to LANDMARK_NAMES
 
     Returns:
         Dictionary of metrics including per-class precision, recall, F1
     """
     if tolerance_ms is None:
         tolerance_ms = TOLERANCE_MS
+    if class_names is None:
+        class_names = LANDMARK_NAMES
 
     # Convert class index to name for tolerance lookup
     def get_tolerance(cls_idx):
-        cls_name = LANDMARK_NAMES[cls_idx] if cls_idx < len(LANDMARK_NAMES) else 'V'
+        cls_name = class_names[cls_idx] if cls_idx < len(class_names) else 'V'
         return tolerance_ms.get(cls_name, 20) / 1000.0  # Convert to seconds
 
     # Track per-class counts
@@ -223,7 +260,7 @@ def compute_landmark_metrics(
     per_class_f1 = []
 
     for cls in range(1, num_classes):  # Skip background
-        cls_name = LANDMARK_NAMES[cls]
+        cls_name = class_names[cls] if cls < len(class_names) else str(cls)
 
         precision = tp[cls] / (tp[cls] + fp[cls] + 1e-9)
         recall = tp[cls] / (tp[cls] + fn[cls] + 1e-9)
@@ -259,37 +296,48 @@ def compute_landmark_metrics(
 
 
 class MetricTracker:
-    """Track and aggregate metrics during training."""
+    """
+    Accumulate frame-level confusion counts across batches and compute
+    globally-aggregated metrics at the end of an epoch.
 
-    def __init__(self):
+    (Averaging per-batch F1 scores is not the same as global F1; this tracker
+    accumulates tp/fp/fn instead and derives metrics from the totals.)
+    """
+
+    def __init__(self, num_classes: int = 9, class_names: Optional[List[str]] = None):
+        self.num_classes = num_classes
+        self.class_names = class_names
         self.reset()
 
     def reset(self):
-        self.metrics = defaultdict(list)
-        self.counts = defaultdict(int)
+        self.tp = np.zeros(self.num_classes, dtype=np.int64)
+        self.fp = np.zeros(self.num_classes, dtype=np.int64)
+        self.fn = np.zeros(self.num_classes, dtype=np.int64)
+        self.correct = 0
+        self.total = 0
 
-    def update(self, metrics: Dict[str, float], count: int = 1):
-        """Add metrics from a batch."""
-        for key, value in metrics.items():
-            self.metrics[key].append(value * count)
-            self.counts[key] += count
+    def update(
+        self,
+        predictions: torch.Tensor,
+        targets: torch.Tensor,
+        mask: Optional[torch.Tensor] = None
+    ) -> Dict[str, float]:
+        """Accumulate counts from a batch; returns this batch's metrics."""
+        tp, fp, fn, correct, total = compute_frame_counts(
+            predictions, targets, mask, self.num_classes
+        )
+        self.tp += tp
+        self.fp += fp
+        self.fn += fn
+        self.correct += correct
+        self.total += total
+        return _metrics_from_counts(tp, fp, fn, correct, total, self.class_names)
 
     def compute(self) -> Dict[str, float]:
-        """Compute averaged metrics."""
-        result = {}
-        for key in self.metrics:
-            total = sum(self.metrics[key])
-            count = self.counts[key]
-            result[key] = total / count if count > 0 else 0.0
-        return result
-
-    def get_best(self, key: str, mode: str = 'max') -> float:
-        """Get best value for a metric."""
-        values = self.metrics.get(key, [0])
-        if mode == 'max':
-            return max(values)
-        else:
-            return min(values)
+        """Compute metrics from globally accumulated counts."""
+        return _metrics_from_counts(
+            self.tp, self.fp, self.fn, self.correct, self.total, self.class_names
+        )
 
 
 if __name__ == '__main__':

@@ -12,6 +12,23 @@ from typing import Tuple, Optional, Union
 from pathlib import Path
 
 
+# Canonical per-class Gaussian sigmas for soft labels (ms), keyed by landmark name.
+# Single source of truth: real and synthetic pipelines must both use these values.
+SIGMA_MS = {
+    'V': 20, 'G': 15,
+    'Sc': 10, 'Sr': 10,
+    'Fc': 12, 'Fr': 12,
+    'Nc': 10, 'Nr': 10
+}
+
+# Same table keyed by class index (background=0 has no sigma).
+SIGMA_MS_BY_IDX = {
+    1: SIGMA_MS['V'], 2: SIGMA_MS['G'],
+    3: SIGMA_MS['Sc'], 4: SIGMA_MS['Sr'],
+    5: SIGMA_MS['Fc'], 6: SIGMA_MS['Fr'],
+    7: SIGMA_MS['Nc'], 8: SIGMA_MS['Nr']
+}
+
 
 class MelSpectrogramExtractor:
     """
@@ -206,16 +223,7 @@ def create_soft_labels(
     """
     # Default sigma values based on landmark type tolerance
     if sigma_ms is None:
-        sigma_ms = {
-            1: 20,  # V - vowel
-            2: 15,  # G - glide
-            3: 10,  # Sc - stop closure
-            4: 10,  # Sr - stop release
-            5: 12,  # Fc - fricative closure
-            6: 12,  # Fr - fricative release
-            7: 10,  # Nc - nasal closure
-            8: 10   # Nr - nasal release
-        }
+        sigma_ms = SIGMA_MS_BY_IDX
 
     # Initialize labels
     labels = torch.zeros(num_frames, num_classes)

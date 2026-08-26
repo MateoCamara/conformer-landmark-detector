@@ -93,10 +93,12 @@ class ExperimentRunner:
         gpu_id: int,
         output_dir: Path,
         use_wandb: bool = False,
-        wandb_project: str = 'landmark-detection'
+        wandb_project: str = 'landmark-detection',
+        script: str = 'train.py'
     ):
         self.experiment_name = experiment_name
         self.config_path = config_path
+        self.script = script
         self.gpu_id = gpu_id
         self.output_dir = output_dir
         self.use_wandb = use_wandb
@@ -112,7 +114,7 @@ class ExperimentRunner:
         # Build command
         # Note: We use cuda:0 because CUDA_VISIBLE_DEVICES makes only one GPU visible
         cmd = [
-            'python', 'scripts/train.py',
+            'python', f'scripts/{self.script}',
             '--config', self.config_path,
             '--device', 'cuda:0'
         ]
@@ -217,6 +219,7 @@ class GPUScheduler:
         runner = ExperimentRunner(
             experiment_name=exp['name'],
             config_path=exp['config_path'],
+            script=exp.get('script', 'train.py'),
             gpu_id=gpu_id,
             output_dir=self.output_dir,
             use_wandb=self.use_wandb,
@@ -347,14 +350,19 @@ def get_experiment_configs(experiment_groups: List[str]) -> List[Dict]:
                 continue
             seen.add(name)
 
-            # Create config file
-            config_dir = Path('configs/experiments')
-            config_dir.mkdir(parents=True, exist_ok=True)
-            config_path = create_config_file(name, EXPERIMENTS[name]['config'], config_dir)
+            # Respect predefined config files (e.g. pretraining experiments);
+            # otherwise generate the config from the experiment's overrides
+            if 'config_file' in EXPERIMENTS[name]:
+                config_path = Path(EXPERIMENTS[name]['config_file'])
+            else:
+                config_dir = Path('configs/experiments')
+                config_dir.mkdir(parents=True, exist_ok=True)
+                config_path = create_config_file(name, EXPERIMENTS[name]['config'], config_dir)
 
             experiments.append({
                 'name': name,
                 'config_path': str(config_path),
+                'script': EXPERIMENTS[name].get('script', 'train.py'),
                 'description': EXPERIMENTS[name]['description']
             })
 

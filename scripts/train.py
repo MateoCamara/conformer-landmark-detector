@@ -18,24 +18,52 @@ import torch
 import numpy as np
 import random
 from torch.optim import AdamW
-from torch.optim.lr_scheduler import CosineAnnealingWarmRestarts
 
 from src.utils.config import load_config, create_default_config, get_preset_config, Config
-from src.data.dataset import LandmarkDataset, create_train_test_split, collate_fn, save_split
-from src.data.augmentation import AudioAugmenter
+from src.data.dataset import (
+    LandmarkDataset, create_train_val_test_split, collate_fn,
+    collate_fn_with_landmarks, save_split, load_split3
+)
+from src.data.augmentation import AudioAugmenter, SpecAugment
 from src.data.preprocessing import compute_class_weights
 from src.models.classifier import create_model
 from src.training.trainer import Trainer
 from src.training.losses import create_loss
+from src.training.schedulers import build_scheduler
+from src.utils.seeding import set_seed, WorkerInitFn
 
 
-def set_seed(seed: int):
-    """Set random seeds for reproducibility."""
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
+def resolve_split(config: Config, project_root: Path, wav_dir: Path, textgrid_dir: Path):
+    """
+    Load the canonical train/val/test split, creating it once if missing.
+
+    Every experiment reuses the same split file so results are comparable and
+    the test set is never used for model selection.
+    """
+    split_file = getattr(config.data, 'split_file', None)
+    if split_file:
+        split_path = project_root / split_file
+        if split_path.exists():
+            train_stems, val_stems, test_stems = load_split3(split_path)
+            if val_stems:
+                print(f"Loaded split from {split_path}")
+                return train_stems, val_stems, test_stems
+            print(f"Split file {split_path} has no validation set; regenerating")
+
+    val_ratio = getattr(config.data, 'val_ratio', 0.1)
+    train_stems, val_stems, test_stems = create_train_val_test_split(
+        wav_dir=wav_dir,
+        textgrid_dir=textgrid_dir,
+        val_ratio=val_ratio,
+        test_ratio=config.data.test_ratio,
+        seed=config.seed
+    )
+    if split_file:
+        split_path = project_root / split_file
+        split_path.parent.mkdir(parents=True, exist_ok=True)
+        save_split(train_stems, test_stems, split_path, val_stems=val_stems)
+        print(f"Created split file: {split_path}")
+    return train_stems, val_stems, test_stems
 
 
 def main():
@@ -46,6 +74,7 @@ def main():
     parser.add_argument('--resume', type=str, default=None, help='Path to checkpoint to resume from')
     parser.add_argument('--wandb', action='store_true', help='Enable Weights & Biases logging')
     parser.add_argument('--wandb-project', type=str, default='landmark-detection', help='W&B project name')
+    parser.add_argument('--wandb-watch', action='store_true', help='Log parameter histograms to W&B (heavy)')
     args = parser.parse_args()
 
     # Load configuration
@@ -83,31 +112,29 @@ def main():
     # Save config
     config.save(output_dir / 'config.yaml')
 
-    # Create train/test split
-    print("\nCreating train/test split...")
-    train_stems, test_stems = create_train_test_split(
-        wav_dir=wav_dir,
-        textgrid_dir=textgrid_dir,
-        test_ratio=config.data.test_ratio,
-        seed=config.seed
-    )
+    # Train/val/test split (validation is separate from test; test stays untouched)
+    print("\nResolving train/val/test split...")
+    train_stems, val_stems, test_stems = resolve_split(config, project_root, wav_dir, textgrid_dir)
 
     # Apply data filtering if specified
     data_filter = getattr(config.data, 'data_filter', 'all')
     if data_filter == 'vcv_only':
         train_stems = [s for s in train_stems if not s.startswith('ww_')]
+        val_stems = [s for s in val_stems if not s.startswith('ww_')]
         test_stems = [s for s in test_stems if not s.startswith('ww_')]
-        print(f"Filtering: VCV syllables only")
+        print("Filtering: VCV syllables only")
     elif data_filter == 'words_only':
         train_stems = [s for s in train_stems if s.startswith('ww_')]
+        val_stems = [s for s in val_stems if s.startswith('ww_')]
         test_stems = [s for s in test_stems if s.startswith('ww_')]
-        print(f"Filtering: Real words only")
+        print("Filtering: Real words only")
 
     print(f"Train samples: {len(train_stems)}")
-    print(f"Test samples: {len(test_stems)}")
+    print(f"Val samples: {len(val_stems)}")
+    print(f"Test samples: {len(test_stems)} (held out, not used during training)")
 
-    # Save split
-    save_split(train_stems, test_stems, output_dir / 'data_split.json')
+    # Record the split used by this experiment
+    save_split(train_stems, test_stems, output_dir / 'data_split.json', val_stems=val_stems)
 
     # Create augmenter
     augmenter = None
@@ -121,6 +148,13 @@ def main():
             gain_range=tuple(config.augmentation.gain_range)
         )
         print("Data augmentation enabled")
+
+    # SpecAugment on mel features (train only)
+    spec_augment = None
+    if config.augmentation.enabled and getattr(config.augmentation, 'spec_augment', False) \
+            and config.model.feature_type == "mel":
+        spec_augment = SpecAugment()
+        print("SpecAugment enabled")
 
     # Mel config
     mel_config = {
@@ -149,20 +183,22 @@ def main():
         use_soft_labels=config.data.use_soft_labels,
         mel_config=mel_config,
         augmenter=augmenter,
+        spec_augment=spec_augment,
         target_landmarks=target_landmarks,
         feature_type=config.model.feature_type
     )
 
-    test_dataset = LandmarkDataset(
+    val_dataset = LandmarkDataset(
         wav_dir=wav_dir,
         textgrid_dir=textgrid_dir,
-        file_list=test_stems,
+        file_list=val_stems,
         max_duration_sec=config.data.max_duration_sec,
         use_soft_labels=config.data.use_soft_labels,
         mel_config=mel_config,
         augmenter=None,
         target_landmarks=target_landmarks,
-        feature_type=config.model.feature_type
+        feature_type=config.model.feature_type,
+        return_landmarks=True  # real annotation times for landmark-level val metrics
     )
 
     # Create dataloaders
@@ -171,22 +207,28 @@ def main():
     if num_workers != config.data.num_workers:
         print(f"Using num_workers=0 for {config.model.feature_type} features (avoids loading model in each worker)")
 
+    worker_init_fn = WorkerInitFn(config.seed)
+    generator = torch.Generator().manual_seed(config.seed)
+
     train_loader = torch.utils.data.DataLoader(
         train_dataset,
         batch_size=config.training.batch_size,
         shuffle=True,
         num_workers=num_workers,
         collate_fn=collate_fn,
-        pin_memory=True if config.model.feature_type == "mel" else False
+        pin_memory=True if config.model.feature_type == "mel" else False,
+        worker_init_fn=worker_init_fn,
+        generator=generator
     )
 
-    test_loader = torch.utils.data.DataLoader(
-        test_dataset,
+    val_loader = torch.utils.data.DataLoader(
+        val_dataset,
         batch_size=config.training.batch_size,
         shuffle=False,
         num_workers=num_workers,
-        collate_fn=collate_fn,
-        pin_memory=True if config.model.feature_type == "mel" else False
+        collate_fn=collate_fn_with_landmarks,
+        pin_memory=True if config.model.feature_type == "mel" else False,
+        worker_init_fn=worker_init_fn
     )
 
     # Compute class weights
@@ -219,10 +261,20 @@ def main():
     if pretrained_path:
         print(f"\nLoading pretrained weights from: {pretrained_path}")
         checkpoint = torch.load(pretrained_path, map_location='cpu', weights_only=False)
-        if 'model_state_dict' in checkpoint:
-            model.load_state_dict(checkpoint['model_state_dict'], strict=False)
-        else:
-            model.load_state_dict(checkpoint, strict=False)
+        state_dict = checkpoint.get('model_state_dict', checkpoint)
+        missing, unexpected = model.load_state_dict(state_dict, strict=False)
+        if unexpected:
+            raise RuntimeError(
+                f"Pretrained checkpoint has unexpected keys (architecture mismatch): {unexpected}"
+            )
+        if missing:
+            # Only the classification head may legitimately differ (e.g. num_classes change)
+            non_head = [k for k in missing if not k.startswith(('classifier', 'head'))]
+            if non_head:
+                raise RuntimeError(
+                    f"Pretrained checkpoint is missing non-head keys: {non_head}"
+                )
+            print(f"Note: head keys initialized fresh: {missing}")
         print("Pretrained weights loaded successfully")
 
         # Optionally freeze encoder
@@ -234,18 +286,21 @@ def main():
 
     # Create optimizer
     optimizer = AdamW(
-        model.parameters(),
+        [p for p in model.parameters() if p.requires_grad],
         lr=config.training.learning_rate,
         weight_decay=config.training.weight_decay,
         betas=(0.9, 0.98)
     )
 
-    # Create scheduler
-    scheduler = CosineAnnealingWarmRestarts(
+    # Scheduler: linear warmup + single-cycle cosine, stepped per batch
+    steps_per_epoch = max(1, len(train_loader))
+    total_steps = config.training.epochs * steps_per_epoch
+    warmup_steps = getattr(config.training, 'warmup_epochs', 0) * steps_per_epoch
+    scheduler = build_scheduler(
         optimizer,
-        T_0=10,
-        T_mult=2,
-        eta_min=1e-6
+        total_steps=total_steps,
+        warmup_steps=warmup_steps,
+        min_lr_ratio=1e-6 / config.training.learning_rate
     )
 
     # Create loss function
@@ -256,13 +311,19 @@ def main():
         focal_gamma=config.training.focal_gamma
     )
 
+    # Class names for metrics (binary experiments get their target's name)
+    class_names = None
+    if target_landmarks:
+        class_names = ['background', '+'.join(target_landmarks)]
+
     # Create trainer
     trainer = Trainer(
         model=model,
         train_loader=train_loader,
-        val_loader=test_loader,
+        val_loader=val_loader,
         optimizer=optimizer,
         scheduler=scheduler,
+        scheduler_step='batch',
         loss_fn=loss_fn,
         device=args.device,
         output_dir=str(project_root / config.output_dir),
@@ -272,14 +333,20 @@ def main():
         use_wandb=args.wandb,
         wandb_project=args.wandb_project,
         wandb_config=config.to_dict(),
-        num_classes=config.model.num_classes
+        wandb_watch=args.wandb_watch,
+        num_classes=config.model.num_classes,
+        class_names=class_names,
+        frame_shift_ms=train_dataset.frame_shift_ms,
+        config=config.to_dict()
     )
 
     # Resume from checkpoint if specified
+    start_epoch = 1
     if args.resume:
         print(f"\nResuming from checkpoint: {args.resume}")
-        start_epoch, _ = trainer.load_checkpoint(args.resume)
-        print(f"Resuming from epoch {start_epoch}")
+        last_epoch, _ = trainer.load_checkpoint(args.resume)
+        start_epoch = last_epoch + 1
+        print(f"Resuming at epoch {start_epoch}")
 
     # Train
     print("\n" + "=" * 60)
@@ -290,7 +357,8 @@ def main():
         num_epochs=config.training.epochs,
         early_stopping_patience=config.training.early_stopping_patience,
         save_best=True,
-        save_every=10
+        save_every=10,
+        start_epoch=start_epoch
     )
 
     # Plot training curves
@@ -303,3 +371,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+

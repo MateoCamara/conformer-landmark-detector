@@ -26,10 +26,11 @@ import json
 import librosa
 import librosa.display
 
-from src.data.dataset import LandmarkDataset, load_split
+from src.data.dataset import LandmarkDataset, load_split, load_split3
 from src.data.textgrid_parser import LANDMARK_TO_IDX, IDX_TO_LANDMARK, VALID_LANDMARKS
 from src.models.classifier import LandmarkClassifier
 from src.evaluation.post_processing import extract_landmarks_from_probs
+from src.utils.hub import load_landmark_model
 
 
 # Landmark names for display
@@ -60,31 +61,19 @@ OPTIMAL_THRESHOLDS = {
 
 
 def load_model(checkpoint_path, device='cuda'):
-    """Load trained model from checkpoint."""
-    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
-
-    model = LandmarkClassifier(
-        input_dim=80,
-        d_model=256,
-        num_layers=12,
-        num_heads=4,
-        d_ff=1024,
-        conv_kernel_size=31,
-        num_classes=9,
-        dropout=0.1,
-        attention_dropout=0.1,
-        classifier_dropout=0.3
-    )
-
-    model.load_state_dict(checkpoint['model_state_dict'])
-    model = model.to(device)
-    model.eval()
-
-    return model, checkpoint.get('metrics', {})
+    """
+    Load a trained model from a .pt checkpoint (architecture read from the
+    embedded config), a hub export directory, or a HuggingFace repo id.
+    """
+    model, hub_config, thresholds = load_landmark_model(checkpoint_path, device=device)
+    metrics = hub_config.get('val_metrics', {})
+    return model, metrics, thresholds
 
 
-def run_inference(model, dataset, device='cuda'):
+def run_inference(model, dataset, device='cuda', per_class_thresholds=None):
     """Run inference on dataset and collect predictions."""
+    if per_class_thresholds is None:
+        per_class_thresholds = OPTIMAL_THRESHOLDS
     results = []
 
     for idx in tqdm(range(len(dataset)), desc="Running inference"):
@@ -104,7 +93,7 @@ def run_inference(model, dataset, device='cuda'):
             frame_shift_ms=10.0,
             threshold=0.5,  # Fallback threshold
             min_distance_frames=3,
-            per_class_threshold=OPTIMAL_THRESHOLDS
+            per_class_threshold=per_class_thresholds
         )[0]
 
         results.append({
@@ -749,28 +738,73 @@ def generate_summary_table(precision_by_tol, distances, output_dir):
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description='Evaluate a landmark detector')
+    parser.add_argument('--checkpoint', type=str,
+                        default='outputs/base_real/best_model.pt',
+                        help='.pt checkpoint, hub export dir, or HF repo id')
+    parser.add_argument('--split', choices=['val', 'test'], default='test',
+                        help='Which split to evaluate on')
+    parser.add_argument('--split-file', type=str, default='configs/real_split_seed42.json',
+                        help='Canonical train/val/test split file')
+    parser.add_argument('--output-dir', type=str, default=None,
+                        help='Default: outputs/evaluation/<checkpoint-parent>_<split>')
+    parser.add_argument('--optimize-thresholds', action='store_true',
+                        help='Sweep per-class thresholds on this split (use with '
+                             '--split val) and write thresholds.json next to the checkpoint')
+    parser.add_argument('--thresholds', type=str, default=None,
+                        help='thresholds.json to apply (default: alongside checkpoint, '
+                             'else the built-in legacy values)')
+    parser.add_argument('--device', type=str,
+                        default='cuda' if torch.cuda.is_available() else 'cpu')
+    args = parser.parse_args()
+
     # Paths
     project_root = Path(__file__).parent.parent
-    checkpoint_path = project_root / 'outputs' / 'landmark_detector' / 'best_model.pt'
-    split_path = project_root / 'outputs' / 'landmark_detector' / 'data_split.json'
+    checkpoint_path = args.checkpoint if not Path(args.checkpoint).exists() \
+        else Path(args.checkpoint)
+    split_path = project_root / args.split_file
     wav_dir = project_root / 'dataset' / 'wav'
     textgrid_dir = project_root / 'dataset' / 'textGrid'
-    output_dir = project_root / 'outputs' / 'evaluation'
 
+    ckpt_tag = Path(str(checkpoint_path)).parent.name if str(checkpoint_path).endswith('.pt') \
+        else str(checkpoint_path).replace('/', '_').replace('\\', '_')
+    output_dir = Path(args.output_dir) if args.output_dir else \
+        project_root / 'outputs' / 'evaluation' / f'{ckpt_tag}_{args.split}'
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    device = args.device
     print(f"Using device: {device}")
 
     # Load model
     print("\nLoading model...")
-    model, checkpoint_metrics = load_model(checkpoint_path, device)
+    model, checkpoint_metrics, hub_thresholds = load_model(checkpoint_path, device)
     print(f"Checkpoint metrics: {checkpoint_metrics}")
 
-    # Load data split
-    train_stems, test_stems = load_split(split_path)
+    # Resolve per-class thresholds to APPLY (not relevant when optimizing)
+    per_class_thresholds = None
+    if args.thresholds:
+        with open(args.thresholds, encoding='utf-8') as f:
+            per_class_thresholds = {int(k): float(v) for k, v in json.load(f).items()}
+        print(f"Using thresholds from {args.thresholds}")
+    elif hub_thresholds:
+        per_class_thresholds = hub_thresholds
+        print("Using thresholds bundled with the checkpoint")
+    elif str(checkpoint_path).endswith('.pt'):
+        sidecar = Path(str(checkpoint_path)).parent / 'thresholds.json'
+        if sidecar.exists():
+            with open(sidecar, encoding='utf-8') as f:
+                per_class_thresholds = {int(k): float(v) for k, v in json.load(f).items()}
+            print(f"Using thresholds from {sidecar}")
+    if per_class_thresholds is None:
+        per_class_thresholds = OPTIMAL_THRESHOLDS
+        print("Using built-in legacy thresholds (no thresholds.json found)")
+
+    # Load data split (val and test are disjoint; thresholds must be tuned on val)
+    train_stems, val_stems, test_stems = load_split3(split_path)
+    eval_stems = val_stems if args.split == 'val' else test_stems
     print(f"\nTrain samples: {len(train_stems)}")
-    print(f"Test samples: {len(test_stems)}")
+    print(f"Eval split: {args.split} ({len(eval_stems)} samples)")
 
     # Create datasets
     mel_config = {
@@ -783,7 +817,7 @@ def main():
     test_dataset = LandmarkDataset(
         wav_dir=wav_dir,
         textgrid_dir=textgrid_dir,
-        file_list=test_stems,
+        file_list=eval_stems,
         mel_config=mel_config,
         return_metadata=True
     )
@@ -801,27 +835,47 @@ def main():
         return_metadata=True
     )
 
-    # Run inference on test set
-    print("\nRunning inference on test set...")
-    test_results = run_inference(model, test_dataset, device)
+    # Run inference on the evaluation split
+    print(f"\nRunning inference on {args.split} set...")
+    test_results = run_inference(model, test_dataset, device, per_class_thresholds)
+
+    # Optionally optimize per-class thresholds ON THIS SPLIT (should be val!)
+    threshold_results = None
+    if args.optimize_thresholds:
+        if args.split != 'val':
+            print("\nWARNING: optimizing thresholds on the TEST split leaks test "
+                  "information into the operating point. Use --split val.")
+        print("\nOptimizing detection thresholds...")
+        threshold_results = find_optimal_thresholds(test_results, tolerance_ms=20)
+        print(f"  Global optimal threshold: {threshold_results['global']['threshold']:.2f} (F1={threshold_results['global']['f1']:.3f})")
+        print(f"  Combined per-class F1: {threshold_results['combined_per_class_f1']:.3f}")
+        print("  Per-class optimal thresholds:")
+        for cls_name, vals in threshold_results['per_class'].items():
+            print(f"    {cls_name}: {vals['threshold']:.2f} (F1={vals['f1']:.3f})")
+
+        per_class_thresholds = {
+            LANDMARK_TO_IDX[cls_name]: float(vals['threshold'])
+            for cls_name, vals in threshold_results['per_class'].items()
+        }
+        if str(checkpoint_path).endswith('.pt'):
+            thresholds_path = Path(str(checkpoint_path)).parent / 'thresholds.json'
+        else:
+            thresholds_path = output_dir / 'thresholds.json'
+        with open(thresholds_path, 'w', encoding='utf-8') as f:
+            json.dump({str(k): v for k, v in per_class_thresholds.items()}, f, indent=2)
+        print(f"  Thresholds saved to: {thresholds_path}")
+
+        # Re-extract predictions with the tuned thresholds for the report below
+        print("\nRe-running inference with tuned thresholds...")
+        test_results = run_inference(model, test_dataset, device, per_class_thresholds)
 
     print("\nRunning inference on train samples...")
-    train_results = run_inference(model, train_dataset, device)
+    train_results = run_inference(model, train_dataset, device, per_class_thresholds)
 
     # Compute metrics
     print("\nComputing metrics...")
     distances = compute_distances(test_results)
     precision_by_tol = compute_precision_at_tolerance(test_results)
-
-    # Find optimal thresholds
-    print("\nOptimizing detection thresholds...")
-    threshold_results = find_optimal_thresholds(test_results, tolerance_ms=20)
-    print(f"  Global optimal threshold: {threshold_results['global']['threshold']:.2f} (F1={threshold_results['global']['f1']:.3f})")
-    print(f"  Combined per-class F1: {threshold_results['combined_per_class_f1']:.3f}")
-    print(f"  Improvement from per-class thresholds: +{(threshold_results['combined_per_class_f1'] - threshold_results['global']['f1'])*100:.1f}%")
-    print("  Per-class optimal thresholds:")
-    for cls_name, vals in threshold_results['per_class'].items():
-        print(f"    {cls_name}: {vals['threshold']:.2f} (F1={vals['f1']:.3f})")
 
     # Generate plots
     print("\nGenerating plots...")
@@ -832,7 +886,8 @@ def main():
     plot_confusion_matrix(test_results, output_dir)
     plot_per_class_summary(precision_by_tol, output_dir)
     generate_summary_table(precision_by_tol, distances, output_dir)
-    plot_threshold_optimization(threshold_results, output_dir)
+    if threshold_results is not None:
+        plot_threshold_optimization(threshold_results, output_dir)
 
     # Plot example predictions
     print("\nGenerating example predictions...")
@@ -887,12 +942,21 @@ def main():
         if cls_name in distances and distances[cls_name]:
             metrics_summary['mean_distance_ms'][cls_name] = np.mean(distances[cls_name])
 
-    # Add threshold optimization results
-    metrics_summary['optimal_thresholds'] = {
-        'global': threshold_results['global']['threshold'],
-        'global_f1': threshold_results['global']['f1'],
-        'per_class': {k: v['threshold'] for k, v in threshold_results['per_class'].items()}
+    metrics_summary['macro_f1_20ms'] = float(np.mean(list(metrics_summary['f1_20ms'].values())))
+    metrics_summary['macro_precision_20ms'] = float(np.mean(list(metrics_summary['precision_20ms'].values())))
+    metrics_summary['macro_recall_20ms'] = float(np.mean(list(metrics_summary['recall_20ms'].values())))
+
+    # Record the operating point actually used
+    metrics_summary['split'] = args.split
+    metrics_summary['applied_thresholds'] = {
+        IDX_TO_LANDMARK.get(k, str(k)): v for k, v in per_class_thresholds.items()
     }
+    if threshold_results is not None:
+        metrics_summary['optimal_thresholds'] = {
+            'global': threshold_results['global']['threshold'],
+            'global_f1': threshold_results['global']['f1'],
+            'per_class': {k: v['threshold'] for k, v in threshold_results['per_class'].items()}
+        }
 
     with open(output_dir / 'metrics_summary.json', 'w') as f:
         json.dump(metrics_summary, f, indent=2)

@@ -5,6 +5,10 @@ dataset/
 # Model outputs and checkpoints
 outputs/
 
+# Precomputed synthetic features and HF export folders (regenerable)
+data/
+exports/
+
 # Paper sources / build artifacts (kept out of the public code repo)
 paper/
 

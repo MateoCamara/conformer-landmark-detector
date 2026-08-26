@@ -197,10 +197,11 @@ EXPERIMENTS = {
         }
     },
 
-    # Pretraining + Finetuning (Pink Trombone synthetic → real data)
+    # Pretraining + Finetuning (synthetic Pink Trombone + VTL → real data)
+    # Requires: python scripts/precompute_synthetic_features.py --source all
     'E15_pretrain_synthetic': {
-        'description': 'Pretrain on Pink Trombone synthetic data (HuggingFace)',
-        'script': 'train_synthetic.py',  # Use dedicated synthetic training script
+        'description': 'Pretrain on synthetic data (Pink Trombone + VTL, HuggingFace)',
+        'script': 'pretrain_synthetic.py',  # Use dedicated synthetic training script
         'config_file': 'configs/pretrain_synthetic.yaml',
         'config': {
             'experiment_name': 'E15_pretrain_synthetic',
@@ -208,11 +209,9 @@ EXPERIMENTS = {
     },
     'E16_finetune_real': {
         'description': 'Finetune pretrained model on real data',
+        'config_file': 'configs/finetune_real.yaml',
         'config': {
             'experiment_name': 'E16_finetune_real',
-            'training': {'pretrained_checkpoint': 'outputs/E15_pretrain_synthetic/best_model.pt',
-                        'learning_rate': 1e-5,  # Lower LR for finetuning
-                        'epochs': 50}
         }
     },
 }

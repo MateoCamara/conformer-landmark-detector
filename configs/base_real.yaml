@@ -1,0 +1,63 @@
+# Base model: real data only (no synthetic pretraining).
+# Uses the canonical 80/10/10 split (configs/real_split_seed42.json) with a
+# validation set separate from test; test is never used during training.
+
+experiment_name: base_real
+seed: 42
+output_dir: outputs
+
+data:
+  wav_dir: dataset/wav
+  textgrid_dir: dataset/textGrid
+  max_duration_sec: 2.0
+  val_ratio: 0.1
+  test_ratio: 0.1
+  split_file: configs/real_split_seed42.json
+  num_workers: 4
+  use_soft_labels: true
+  data_filter: all
+
+mel:
+  sample_rate: 16000
+  n_mels: 80
+  n_fft: 400
+  hop_length: 160
+  f_min: 0.0
+  f_max: 8000.0
+  normalize: true
+
+augmentation:
+  enabled: true
+  aug_prob: 0.8
+  time_stretch_range: [0.9, 1.1]
+  pitch_shift_range: [-2, 2]
+  noise_snr_range: [20, 40]
+  gain_range: [-6, 6]
+  spec_augment: true
+
+model:
+  model_type: single
+  feature_type: mel
+  input_dim: 80
+  d_model: 256
+  num_layers: 12
+  num_heads: 4
+  d_ff: 1024
+  conv_kernel_size: 31
+  num_classes: 9
+  dropout: 0.1
+  attention_dropout: 0.1
+  classifier_dropout: 0.3
+
+training:
+  batch_size: 32
+  epochs: 100
+  learning_rate: 0.0001
+  weight_decay: 0.01
+  warmup_epochs: 5
+  gradient_clip: 1.0
+  early_stopping_patience: 15
+  use_amp: true
+  loss_type: weighted_ce
+  label_smoothing: 0.1
+  focal_gamma: 2.0
