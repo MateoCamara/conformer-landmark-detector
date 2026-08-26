@@ -14,13 +14,21 @@ class DataConfig:
     wav_dir: str = "dataset/wav"
     textgrid_dir: str = "dataset/textGrid"
     max_duration_sec: float = 2.0
+    val_ratio: float = 0.1
     test_ratio: float = 0.1
+    # Canonical split file (created on first run, then reused so every
+    # experiment sees the exact same train/val/test partition)
+    split_file: Optional[str] = "configs/real_split_seed42.json"
     num_workers: int = 4
     use_soft_labels: bool = True
     # For per-landmark training: list of landmarks to include (None = all)
     target_landmarks: Optional[list] = None
     # Data filtering: 'all', 'vcv_only', 'words_only'
     data_filter: str = 'all'
+    # Synthetic pretraining (scripts/pretrain_synthetic.py)
+    synthetic_index_dir: str = "data/synthetic_mel"
+    synthetic_sources: Optional[list] = None  # e.g. ['pt', 'vtl']; None = both
+    val_max_samples: Optional[int] = None  # cap synthetic val size for speed
 
 
 @dataclass
@@ -72,6 +80,8 @@ class TrainingConfig:
     learning_rate: float = 1e-4
     weight_decay: float = 0.01
     warmup_epochs: int = 5
+    # If set, overrides warmup_epochs with an explicit step count
+    warmup_steps: Optional[int] = None
     gradient_clip: float = 1.0
     early_stopping_patience: int = 15
     use_amp: bool = True

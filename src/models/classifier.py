@@ -108,24 +108,6 @@ class LandmarkClassifier(nn.Module):
         return logits.argmax(dim=-1)
 
 
-class SingleClassModel(nn.Module):
-    """
-    Alias for LandmarkClassifier.
-
-    Used for clarity in experiment configurations.
-    """
-
-    def __init__(self, **kwargs):
-        super().__init__()
-        self.model = LandmarkClassifier(**kwargs)
-
-    def forward(self, x, mask=None):
-        return self.model(x, mask)
-
-    def predict_probs(self, x, mask=None):
-        return self.model.predict_probs(x, mask)
-
-
 class CategoryClassifier(nn.Module):
     """
     Classifier for a single landmark category.
@@ -391,7 +373,7 @@ if __name__ == '__main__':
     mask = torch.ones(batch_size, seq_len)
 
     # Test single multi-class model
-    print("\n1. SingleClassModel:")
+    print("\n1. LandmarkClassifier:")
     single_model = LandmarkClassifier(
         input_dim=input_dim,
         d_model=128,

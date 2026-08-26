@@ -23,12 +23,12 @@ import torch.nn.functional as F
 
 from src.data.preprocessing import MelSpectrogramExtractor
 from src.data.textgrid_parser import IDX_TO_LANDMARK
-from src.models.classifier import LandmarkClassifier
 from src.evaluation.post_processing import extract_landmarks_from_probs
+from src.utils.hub import load_landmark_model
 
 
-# Per-class detection thresholds tuned by F1 optimization at 20 ms tolerance
-# (same values used in scripts/evaluate_model.py).
+# Legacy per-class detection thresholds (F1-optimized at 20 ms tolerance).
+# Used only when the checkpoint does not bundle a thresholds.json.
 OPTIMAL_THRESHOLDS = {
     1: 0.35,  # V  - Vowel
     2: 0.35,  # G  - Glide
@@ -41,44 +41,21 @@ OPTIMAL_THRESHOLDS = {
 }
 
 
-def load_model(checkpoint_path, device='cpu'):
-    """Load a trained LandmarkClassifier from a checkpoint.
-
-    Mirrors the architecture used in scripts/evaluate_model.py. If the checkpoint
-    stores a model config, its architecture fields override the defaults.
-    """
-    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
-
-    # Default architecture (the published ~15M-parameter model).
-    arch = dict(
-        input_dim=80, d_model=256, num_layers=12, num_heads=4, d_ff=1024,
-        conv_kernel_size=31, num_classes=9, dropout=0.1,
-        attention_dropout=0.1, classifier_dropout=0.3,
-    )
-
-    # Honor an embedded model config if one was saved with the checkpoint.
-    cfg = checkpoint.get('config') if isinstance(checkpoint, dict) else None
-    model_cfg = (cfg or {}).get('model') if isinstance(cfg, dict) else None
-    if isinstance(model_cfg, dict):
-        for key in arch:
-            if key in model_cfg and model_cfg[key] is not None:
-                arch[key] = model_cfg[key]
-
-    model = LandmarkClassifier(**arch)
-    model.load_state_dict(checkpoint['model_state_dict'])
-    model = model.to(device)
-    model.eval()
-    return model
-
-
 def predict(audio_path, checkpoint_path, device='cpu',
             min_distance_frames=3, fallback_threshold=0.5):
-    """Detect landmarks in a single audio file. Returns a list of dicts."""
-    model = load_model(checkpoint_path, device)
+    """
+    Detect landmarks in a single audio file. Returns a list of dicts.
 
-    # Mel features (defaults match the training configuration: 16 kHz, 80 mels,
-    # 25 ms window, 10 ms hop). Shape: (num_frames, n_mels).
-    extractor = MelSpectrogramExtractor()
+    checkpoint_path may be a local .pt checkpoint, a hub export directory, or a
+    HuggingFace repo id (e.g. "mcamara/conformer-landmark-detector").
+    """
+    model, hub_config, thresholds = load_landmark_model(checkpoint_path, device=device)
+    if thresholds is None:
+        thresholds = OPTIMAL_THRESHOLDS
+
+    # Mel front-end exactly as declared by the model's config.
+    mel_cfg = dict(hub_config.get('mel', {}))
+    extractor = MelSpectrogramExtractor(**mel_cfg)
     mel = extractor.extract_from_file(audio_path)
 
     mel = mel.unsqueeze(0).to(device)  # (1, num_frames, n_mels)
@@ -92,7 +69,7 @@ def predict(audio_path, checkpoint_path, device='cpu',
         frame_shift_ms=extractor.frame_shift * 1000,
         threshold=fallback_threshold,
         min_distance_frames=min_distance_frames,
-        per_class_threshold=OPTIMAL_THRESHOLDS,
+        per_class_threshold=thresholds,
     )[0]
 
     landmarks = [
@@ -112,7 +89,8 @@ def main():
     parser.add_argument('--audio', type=str, required=True,
                         help='Path to the input audio file (WAV).')
     parser.add_argument('--checkpoint', type=str, required=True,
-                        help='Path to the trained model checkpoint (.pt).')
+                        help='Local .pt checkpoint, hub export dir, or HuggingFace '
+                             'repo id (e.g. mcamara/conformer-landmark-detector).')
     parser.add_argument('--output', type=str, default=None,
                         help='Path to write the predictions JSON '
                              '(default: <audio>.landmarks.json).')

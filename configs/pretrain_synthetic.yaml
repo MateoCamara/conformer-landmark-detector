@@ -1,22 +1,24 @@
-# Configuration for pretraining on Pink Trombone synthetic dataset
-# Dataset: mcamara/all-words-in-english-with-pink-trombone
-# 115,487 synthesized English words at 48kHz
+# Synthetic pretraining on precomputed mel features.
+# Corpora: mcamara/all-words-in-english-with-pink-trombone (~247k samples)
+#        + mcamara/vtl-speech-landmarks (~18k samples)
+# Run scripts/precompute_synthetic_features.py first.
 
 experiment_name: pretrain_synthetic
 seed: 42
 output_dir: outputs
 
 data:
-  # Not used for synthetic - uses HuggingFace dataset
   wav_dir: null
   textgrid_dir: null
-  max_duration_sec: 3.0  # Synthetic words can be longer
-  test_ratio: 0.1
-  num_workers: 4
+  synthetic_index_dir: data/synthetic_mel
+  synthetic_sources: null   # null = both ['pt', 'vtl']
+  val_max_samples: 10000    # cap synthetic val cost per epoch
+  max_duration_sec: 3.0
+  num_workers: 8
   use_soft_labels: true
 
 mel:
-  sample_rate: 16000  # Resample from 48kHz
+  sample_rate: 16000
   n_mels: 80
   n_fft: 400
   hop_length: 160
@@ -25,13 +27,10 @@ mel:
   normalize: true
 
 augmentation:
-  # Reduced augmentation for synthetic data - already has variation
+  # Precomputed mel: SpecAugment is the only applicable augmentation;
+  # the corpus size provides the rest of the variation.
   enabled: true
-  aug_prob: 0.4  # Lower probability than real data
-  time_stretch_range: [0.95, 1.05]
-  pitch_shift_range: [-1, 1]
-  noise_snr_range: [25, 40]
-  gain_range: [-3, 3]
+  aug_prob: 1.0
   spec_augment: true
 
 model:
@@ -49,13 +48,13 @@ model:
   classifier_dropout: 0.3
 
 training:
-  batch_size: 64  # Larger batch size for larger dataset
-  epochs: 50  # Fewer epochs - dataset is larger
-  learning_rate: 0.0001
+  batch_size: 128
+  epochs: 15
+  learning_rate: 0.0003   # large corpus + large batch admits a higher peak LR
   weight_decay: 0.01
-  warmup_epochs: 3
+  warmup_steps: 2000
   gradient_clip: 1.0
-  early_stopping_patience: 10
+  early_stopping_patience: 3
   use_amp: true
   loss_type: weighted_ce
   label_smoothing: 0.1

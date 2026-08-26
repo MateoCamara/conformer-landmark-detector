@@ -10,7 +10,7 @@ from typing import List, Tuple, Optional, Dict, Union
 import json
 
 from .textgrid_parser import extract_landmarks, parse_filename, LANDMARK_TO_IDX, VALID_LANDMARKS
-from .preprocessing import MelSpectrogramExtractor, create_soft_labels, pad_or_truncate
+from .preprocessing import MelSpectrogramExtractor, create_soft_labels, pad_or_truncate, SIGMA_MS, SIGMA_MS_BY_IDX
 from ..models.feature_extractors import create_feature_extractor
 
 
@@ -32,7 +32,9 @@ class LandmarkDataset(Dataset):
         augmenter=None,
         return_metadata: bool = False,
         target_landmarks: Optional[List[str]] = None,
-        feature_type: str = "mel"
+        feature_type: str = "mel",
+        spec_augment=None,
+        return_landmarks: bool = False
     ):
         """
         Initialize the dataset.
@@ -48,6 +50,9 @@ class LandmarkDataset(Dataset):
             return_metadata: Whether to return metadata dict
             target_landmarks: Optional list of landmarks to include (for binary classification)
             feature_type: Type of features to extract ("mel", "wav2vec2", "hubert", "hybrid")
+            spec_augment: Optional SpecAugment instance applied to mel features (train only)
+            return_landmarks: Return the true landmark list as a 4th element
+                (use with collate_fn_with_landmarks; for val/test landmark metrics)
         """
         self.wav_dir = Path(wav_dir)
         self.textgrid_dir = Path(textgrid_dir)
@@ -57,6 +62,8 @@ class LandmarkDataset(Dataset):
         self.return_metadata = return_metadata
         self.target_landmarks = target_landmarks
         self.feature_type = feature_type
+        self.spec_augment = spec_augment
+        self.return_landmarks = return_landmarks
 
         # Initialize mel extractor (used for audio loading and mel features)
         mel_config = mel_config or {}
@@ -103,28 +110,13 @@ class LandmarkDataset(Dataset):
             tg_stems = {f.stem for f in self.textgrid_dir.glob("*.TextGrid")}
             self.file_stems = sorted(wav_stems & tg_stems)
 
-        # Sigma values for soft labels (in ms) - keyed by landmark name
-        self._sigma_by_landmark = {
-            'V': 20, 'G': 15, 'Sc': 10, 'Sr': 10,
-            'Fc': 12, 'Fr': 12, 'Nc': 10, 'Nr': 10
-        }
-
-        # Build sigma_ms keyed by class index for create_soft_labels
+        # Sigma values for soft labels come from the canonical table in preprocessing
         if target_landmarks:
             # For binary classification, use average sigma of target landmarks
-            avg_sigma = np.mean([self._sigma_by_landmark[lm] for lm in target_landmarks])
+            avg_sigma = np.mean([SIGMA_MS[lm] for lm in target_landmarks])
             self.sigma_ms = {1: avg_sigma}
         else:
-            self.sigma_ms = {
-                1: 20,  # V
-                2: 15,  # G
-                3: 10,  # Sc
-                4: 10,  # Sr
-                5: 12,  # Fc
-                6: 12,  # Fr
-                7: 10,  # Nc
-                8: 10   # Nr
-            }
+            self.sigma_ms = dict(SIGMA_MS_BY_IDX)
 
     def __len__(self) -> int:
         return len(self.file_stems)
@@ -158,6 +150,8 @@ class LandmarkDataset(Dataset):
         if self.feature_type == "mel":
             # Use mel spectrogram extractor
             features = self.mel_extractor.extract(waveform)
+            if self.spec_augment is not None:
+                features = self.spec_augment(features)
             num_frames = features.shape[0]
             frame_shift_sec = self.mel_extractor.frame_shift
         else:
@@ -233,6 +227,8 @@ class LandmarkDataset(Dataset):
                 **parse_filename(file_stem)
             }
             return features, labels, metadata
+        elif self.return_landmarks:
+            return features, labels, attention_mask, landmarks
         else:
             return features, labels, attention_mask
 
@@ -318,6 +314,59 @@ def create_train_test_split(
     return train_stems, test_stems
 
 
+def create_train_val_test_split(
+    wav_dir: Union[str, Path],
+    textgrid_dir: Union[str, Path],
+    val_ratio: float = 0.1,
+    test_ratio: float = 0.1,
+    seed: int = 42,
+    stratify_by_speaker: bool = True
+) -> Tuple[List[str], List[str], List[str]]:
+    """
+    Create train/val/test split with speaker stratification.
+
+    Validation is held out for model selection / early stopping; the test set
+    stays untouched until final evaluation.
+
+    Returns:
+        Tuple of (train_stems, val_stems, test_stems)
+    """
+    wav_dir = Path(wav_dir)
+    textgrid_dir = Path(textgrid_dir)
+
+    wav_stems = {f.stem for f in wav_dir.glob("*.wav")}
+    tg_stems = {f.stem for f in textgrid_dir.glob("*.TextGrid")}
+    all_stems = sorted(wav_stems & tg_stems)
+
+    rng = np.random.RandomState(seed)
+
+    if stratify_by_speaker:
+        groups = {'f1': [], 'm1': [], 'm2': [], 'ww': []}
+        for stem in all_stems:
+            info = parse_filename(stem)
+            if info['is_real_word']:
+                groups['ww'].append(stem)
+            elif info['speaker'] in groups:
+                groups[info['speaker']].append(stem)
+            else:
+                groups['ww'].append(stem)
+        group_lists = [g for g in groups.values() if g]
+    else:
+        group_lists = [list(all_stems)]
+
+    train_stems, val_stems, test_stems = [], [], []
+    for group_stems in group_lists:
+        rng.shuffle(group_stems)
+        n = len(group_stems)
+        n_test = int(round(n * test_ratio))
+        n_val = int(round(n * val_ratio))
+        test_stems.extend(group_stems[:n_test])
+        val_stems.extend(group_stems[n_test:n_test + n_val])
+        train_stems.extend(group_stems[n_test + n_val:])
+
+    return sorted(train_stems), sorted(val_stems), sorted(test_stems)
+
+
 def create_kfold_splits(
     wav_dir: Union[str, Path],
     textgrid_dir: Union[str, Path],
@@ -366,23 +415,38 @@ def create_kfold_splits(
     return folds
 
 
-def save_split(train_stems: List[str], test_stems: List[str], filepath: Union[str, Path]):
-    """Save train/test split to JSON file."""
+def save_split(
+    train_stems: List[str],
+    test_stems: List[str],
+    filepath: Union[str, Path],
+    val_stems: Optional[List[str]] = None
+):
+    """Save train[/val]/test split to JSON file."""
     data = {
         'train': train_stems,
         'test': test_stems,
         'train_size': len(train_stems),
         'test_size': len(test_stems)
     }
+    if val_stems is not None:
+        data['val'] = val_stems
+        data['val_size'] = len(val_stems)
     with open(filepath, 'w') as f:
         json.dump(data, f, indent=2)
 
 
 def load_split(filepath: Union[str, Path]) -> Tuple[List[str], List[str]]:
-    """Load train/test split from JSON file."""
+    """Load train/test split from JSON file (backward-compatible 2-way view)."""
     with open(filepath, 'r') as f:
         data = json.load(f)
     return data['train'], data['test']
+
+
+def load_split3(filepath: Union[str, Path]) -> Tuple[List[str], List[str], List[str]]:
+    """Load train/val/test split from JSON file ('val' empty if absent)."""
+    with open(filepath, 'r') as f:
+        data = json.load(f)
+    return data['train'], data.get('val', []), data['test']
 
 
 def collate_fn(batch):
@@ -398,74 +462,20 @@ def collate_fn(batch):
     return mels, labels, masks
 
 
-def create_dataloaders(
-    wav_dir: Union[str, Path],
-    textgrid_dir: Union[str, Path],
-    batch_size: int = 32,
-    test_ratio: float = 0.1,
-    num_workers: int = 4,
-    mel_config: Optional[dict] = None,
-    augmenter=None,
-    seed: int = 42
-) -> Tuple[DataLoader, DataLoader]:
+def collate_fn_with_landmarks(batch):
     """
-    Create train and test dataloaders.
+    Collate for datasets constructed with return_landmarks=True.
 
-    Args:
-        wav_dir: Directory containing WAV files
-        textgrid_dir: Directory containing TextGrid files
-        batch_size: Batch size
-        test_ratio: Fraction for test set
-        num_workers: Number of data loading workers
-        mel_config: Mel spectrogram configuration
-        augmenter: Optional augmenter for training
-        seed: Random seed
-
-    Returns:
-        Tuple of (train_loader, test_loader)
+    Returns (features, labels, masks, landmarks) where landmarks is a list
+    (per sample) of (time_sec, class_idx) tuples — the true annotation times,
+    used for landmark-level validation metrics.
     """
-    # Create split
-    train_stems, test_stems = create_train_test_split(
-        wav_dir, textgrid_dir, test_ratio=test_ratio, seed=seed
-    )
+    mels = torch.stack([item[0] for item in batch])
+    labels = torch.stack([item[1] for item in batch])
+    masks = torch.stack([item[2] for item in batch])
+    landmarks = [item[3] for item in batch]
 
-    # Create datasets
-    train_dataset = LandmarkDataset(
-        wav_dir=wav_dir,
-        textgrid_dir=textgrid_dir,
-        file_list=train_stems,
-        mel_config=mel_config,
-        augmenter=augmenter
-    )
-
-    test_dataset = LandmarkDataset(
-        wav_dir=wav_dir,
-        textgrid_dir=textgrid_dir,
-        file_list=test_stems,
-        mel_config=mel_config,
-        augmenter=None  # No augmentation for test
-    )
-
-    # Create dataloaders
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=batch_size,
-        shuffle=True,
-        num_workers=num_workers,
-        collate_fn=collate_fn,
-        pin_memory=True
-    )
-
-    test_loader = DataLoader(
-        test_dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=num_workers,
-        collate_fn=collate_fn,
-        pin_memory=True
-    )
-
-    return train_loader, test_loader
+    return mels, labels, masks, landmarks
 
 
 if __name__ == '__main__':

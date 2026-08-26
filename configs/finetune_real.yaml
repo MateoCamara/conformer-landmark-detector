@@ -1,5 +1,7 @@
-# Configuration for finetuning on real manually-annotated data
-# Starts from pretrained model on synthetic Pink Trombone data
+# Fine-tuning on real manually-annotated data, starting from the synthetic
+# pretraining checkpoint. Identical to configs/base_real.yaml except for the
+# pretrained checkpoint and a lower learning rate — so the base vs pretrained
+# comparison is clean.
 
 experiment_name: finetune_real
 seed: 42
@@ -9,9 +11,12 @@ data:
   wav_dir: dataset/wav
   textgrid_dir: dataset/textGrid
   max_duration_sec: 2.0
+  val_ratio: 0.1
   test_ratio: 0.1
+  split_file: configs/real_split_seed42.json
   num_workers: 4
   use_soft_labels: true
+  data_filter: all
 
 mel:
   sample_rate: 16000
@@ -23,7 +28,6 @@ mel:
   normalize: true
 
 augmentation:
-  # Full augmentation for finetuning on smaller real dataset
   enabled: true
   aug_prob: 0.8
   time_stretch_range: [0.9, 1.1]
@@ -48,16 +52,15 @@ model:
 
 training:
   batch_size: 32
-  epochs: 50
-  learning_rate: 0.00001  # Lower LR for finetuning
+  epochs: 100
+  learning_rate: 0.00003  # 3e-5; grid {1e-5, 3e-5, 1e-4} selected on val
   weight_decay: 0.01
-  warmup_epochs: 2
+  warmup_epochs: 3
   gradient_clip: 1.0
   early_stopping_patience: 15
   use_amp: true
   loss_type: weighted_ce
   label_smoothing: 0.1
   focal_gamma: 2.0
-  # Pretrained checkpoint path (update after pretraining)
   pretrained_checkpoint: outputs/pretrain_synthetic/best_model.pt
-  freeze_encoder: false  # Fine-tune entire model
+  freeze_encoder: false

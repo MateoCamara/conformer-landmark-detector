@@ -38,31 +38,6 @@ class PositionalEncoding(nn.Module):
         return self.dropout(x)
 
 
-class RelativePositionalEncoding(nn.Module):
-    """Relative positional encoding for attention."""
-
-    def __init__(self, d_model: int, max_len: int = 5000):
-        super().__init__()
-        self.d_model = d_model
-        self.max_len = max_len
-
-        # Create relative position embeddings
-        pe = torch.zeros(2 * max_len - 1, d_model)
-        position = torch.arange(0, 2 * max_len - 1, dtype=torch.float).unsqueeze(1)
-        position = position - max_len + 1
-
-        div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
-        pe[:, 0::2] = torch.sin(position * div_term)
-        pe[:, 1::2] = torch.cos(position * div_term)
-
-        self.register_buffer('pe', pe)
-
-    def forward(self, length: int) -> torch.Tensor:
-        """Get relative positional encoding for given sequence length."""
-        center = self.max_len - 1
-        return self.pe[center - length + 1:center + length]
-
-
 class Swish(nn.Module):
     """Swish activation function."""
 
@@ -422,104 +397,27 @@ class LandmarkDetectionHead(nn.Module):
         return logits
 
 
-class ConformerLandmarkDetector(nn.Module):
-    """
-    Complete Conformer-based landmark detector.
-
-    Combines encoder and detection head.
-    """
-
-    def __init__(
-        self,
-        input_dim: int = 80,
-        d_model: int = 256,
-        num_layers: int = 12,
-        num_heads: int = 4,
-        d_ff: int = 1024,
-        conv_kernel_size: int = 31,
-        num_classes: int = 9,
-        dropout: float = 0.1,
-        attention_dropout: float = 0.1,
-        classifier_dropout: float = 0.3
-    ):
-        super().__init__()
-
-        self.encoder = ConformerEncoder(
-            input_dim=input_dim,
-            d_model=d_model,
-            num_layers=num_layers,
-            num_heads=num_heads,
-            d_ff=d_ff,
-            conv_kernel_size=conv_kernel_size,
-            dropout=dropout,
-            attention_dropout=attention_dropout
-        )
-
-        self.head = LandmarkDetectionHead(
-            d_model=d_model,
-            num_classes=num_classes,
-            dropout=classifier_dropout
-        )
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        mask: Optional[torch.Tensor] = None
-    ) -> torch.Tensor:
-        """
-        Forward pass.
-
-        Args:
-            x: Input features of shape (batch, seq_len, input_dim)
-            mask: Optional attention mask
-
-        Returns:
-            Logits of shape (batch, seq_len, num_classes)
-        """
-        encoded = self.encoder(x, mask)
-        logits = self.head(encoded)
-        return logits
-
-    def predict(
-        self,
-        x: torch.Tensor,
-        mask: Optional[torch.Tensor] = None
-    ) -> torch.Tensor:
-        """Get probabilities instead of logits."""
-        logits = self.forward(x, mask)
-        return F.softmax(logits, dim=-1)
-
-
 if __name__ == '__main__':
-    # Test the model
-    print("Testing ConformerLandmarkDetector...")
+    # Test the encoder + head stack
+    print("Testing ConformerEncoder + LandmarkDetectionHead...")
 
-    model = ConformerLandmarkDetector(
+    encoder = ConformerEncoder(
         input_dim=80,
         d_model=256,
         num_layers=4,  # Smaller for testing
         num_heads=4,
-        d_ff=1024,
-        num_classes=9
+        d_ff=1024
     )
+    head = LandmarkDetectionHead(d_model=256, num_classes=9)
 
-    # Count parameters
-    num_params = sum(p.numel() for p in model.parameters())
+    num_params = sum(p.numel() for p in encoder.parameters()) + \
+        sum(p.numel() for p in head.parameters())
     print(f"Number of parameters: {num_params:,}")
 
-    # Test forward pass
-    batch_size = 4
-    seq_len = 100
-    input_dim = 80
+    x = torch.randn(4, 100, 80)
+    mask = torch.ones(4, 100)
 
-    x = torch.randn(batch_size, seq_len, input_dim)
-    mask = torch.ones(batch_size, seq_len)
-
-    print(f"\nInput shape: {x.shape}")
-
-    logits = model(x, mask)
+    logits = head(encoder(x, mask))
     print(f"Output shape: {logits.shape}")
-
-    probs = model.predict(x, mask)
-    print(f"Probs shape: {probs.shape}")
+    probs = F.softmax(logits, dim=-1)
     print(f"Probs sum (should be ~1): {probs[0, 0].sum().item():.4f}")
