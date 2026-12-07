@@ -336,13 +336,17 @@ Key dependencies: `torch`, `torchaudio`, `transformers`, `datasets`, `librosa`,
 If you use this code, please cite the accompanying paper:
 
 ```bibtex
-@inproceedings{camara2026conformer-landmarks,
-  title={Conformer-based Acoustic Landmark Detection},
-  author={C\'amara, Mateo},
-  booktitle={Interspeech},
-  year={2026}
+@inproceedings{camara2026detector,
+  title={Acoustic Landmark Detector based on {Conformer} and {HuBERT}},
+  author={C{\'a}mara, Mateo and Blanco, Jos{\'e} Luis and Godino-Llorente, Juan Ignacio and Choi, Jeung-Yoon and Shattuck-Hufnagel, Stefanie},
+  booktitle={Interspeech 2026},
+  pages={1544--1548},
+  year={2026},
+  doi={10.21437/Interspeech.2026-1386}
 }
 ```
+
+Paper page with audio examples: <https://mateocamara.github.io/acoustic-landmarks/>.
 
 ## License
 
